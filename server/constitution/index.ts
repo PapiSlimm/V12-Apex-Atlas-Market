@@ -15,6 +15,7 @@ import { SanctionsEngine, type AuditSink } from './sanctions';
 import { Inspectorate } from './release';
 import { ConstitutionEngine, type EnginePosture } from './engine';
 import type { InspectorGeneral } from './types';
+import { assertRatified, RATIFICATION } from './sovereignty';
 
 export * from './types';
 export * from './money';
@@ -162,11 +163,27 @@ export function bootConstitution(options: BootOptions): BootedConstitution {
     return fatal(`CONSTITUTIONAL FAILURE — TENANT SOVEREIGNTY\n${tenancy.reason}`) as never;
   }
 
+  // Is this the text Apex's own Inspectorate ratified? The anchor check above
+  // proves the document was not tampered with; it cannot prove it is the right
+  // one. Fatal for the same reason the anchor check is.
+  try {
+    assertRatified(String(document.ratification));
+  } catch (err) {
+    return fatal((err as Error).message) as never;
+  }
+
   const seated = inspectorate.seated.length;
   console.log(
     `[constitution] ${document.instrument} v${document.ratification} verified · ${digest.slice(0, 16)}… · ` +
       `Inspectorate ${seated}/${document.inspectorate.minimum_seated} seated` +
       (inspectorate.hasQuorum ? '' : ' — BELOW QUORUM, every release is refused (§13.4)'),
+  );
+  // Stated every boot so the version difference from the ecosystem reads as a
+  // determination rather than as something to go and fix.
+  console.log(
+    `[constitution] Apex is sovereign: ratified here by its own Inspectorate. ` +
+      `Ecosystem amendment v${RATIFICATION.ecosystemAmendmentNotAdopted} is deliberately not adopted ` +
+      `— see CONSTITUTION-VERSION.md.`,
   );
 
   return { engine, document, digest, oath: agentOath(document) };

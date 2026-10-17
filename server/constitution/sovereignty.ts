@@ -46,6 +46,73 @@ export const SOVEREIGN = {
   inspectorate: 'own',
 } as const;
 
+/**
+ * WHICH TEXT OF V12-CONST-001 BINDS APEX.
+ *
+ * Apex boots v1.1.0 with anchor 62f0bf8a. V12 OS, from the same estate, boots
+ * v1.1.1 with anchor fa12e1da. Same instrument number, two texts, and nothing
+ * saying which governs what — the shape of a problem only ever found during an
+ * audit, and the same unanswered question as two systems both claiming to be
+ * the general ledger.
+ *
+ * THE DETERMINATION: not drift. Apex is part of V12 Multimedia and not part of
+ * the ecosystem, and an amendment ratified BY the ecosystem does not bind a
+ * body the ecosystem does not govern. It is adopted, if at all, by Apex's own
+ * Inspectorate on Apex's own motion. v1.1.1 has not been put to them.
+ *
+ * This is what the rest of this file already enforces, applied to the document
+ * rather than the certificate. Apex refuses a Certificate of Release from
+ * anyone but its own seated Inspectors and scans inbound payloads for anything
+ * approval-shaped, because the ecosystem may send Apex facts but not
+ * permission. Adopting an amendment because the ecosystem passed it would
+ * accept that authority through the back door.
+ *
+ * WHY A CONSTANT RATHER THAN A PARAGRAPH: the risk is silence. A prose note
+ * explains today's gap and says nothing when somebody edits constitution.yaml
+ * next year. This is asserted at boot — change the text Apex runs on without
+ * changing this record and the process refuses to start.
+ */
+export const RATIFICATION = {
+  /** The text Apex's own Inspectorate ratified, and the only one that binds it. */
+  version: '1.1.0',
+  /**
+   * The furthest ecosystem amendment Apex has knowingly NOT adopted. Recorded
+   * so the difference reads as a decision rather than a discrepancy. Raising
+   * Apex's version means putting the amendment to Apex's Inspectorate first;
+   * it is not a merge conflict to resolve.
+   */
+  ecosystemAmendmentNotAdopted: '1.1.1',
+  determination: 'sovereign-not-bound',
+  determinedOn: '2026-09-25',
+} as const;
+
+export class RatificationMismatch extends Error {
+  constructor(loaded: string) {
+    super(
+      `CONSTITUTIONAL FAILURE — UNRATIFIED TEXT\n` +
+        `The constitution on disk is v${loaded}. Apex's Inspectorate ratified v${RATIFICATION.version}.\n` +
+        `Apex is sovereign (Article XIII §13.1): it is bound by the text its OWN Inspectorate ratified, ` +
+        `not by whatever version the ecosystem has reached.\n` +
+        `If v${loaded} was genuinely put to Apex's Inspectorate and carried, update RATIFICATION in ` +
+        `server/constitution/sovereignty.ts and say so in CONSTITUTION-VERSION.md. If it arrived by ` +
+        `merge, restore v${RATIFICATION.version}. Refusing to start on a text nobody here adopted.`,
+    );
+    this.name = 'RatificationMismatch';
+  }
+}
+
+/**
+ * Assert the document on disk is the one Apex ratified.
+ *
+ * The anchor check proves the document has not been TAMPERED with. It cannot
+ * prove it is the RIGHT one: a wholesale replacement with the ecosystem's copy,
+ * lock regenerated alongside it, passes every integrity check in the system.
+ * This is the check for that.
+ */
+export function assertRatified(loadedVersion: string): void {
+  if (loadedVersion !== RATIFICATION.version) throw new RatificationMismatch(loadedVersion);
+}
+
 export type CertificationSource = 'local-sovereign';
 
 /**

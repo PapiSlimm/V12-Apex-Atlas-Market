@@ -5,12 +5,64 @@ import fs from 'fs';
 
 import { verifyAnchor } from '../server/constitution/anchor';
 import { Inspectorate, determinationCanonical } from '../server/constitution/release';
-import { SOVEREIGN, certifySovereign, refuseForeignCertificate } from '../server/constitution/sovereignty';
+import {
+  SOVEREIGN, RATIFICATION, assertRatified, RatificationMismatch,
+  certifySovereign, refuseForeignCertificate,
+} from '../server/constitution/sovereignty';
 import type { Determination, Rationale, ReleaseCandidate } from '../server/constitution/types';
 import { issueKey, verifyKey, parsePresented, hashSecret, RateLimiter, SCOPES, type ExternalKeyRecord } from '../server/external/keys';
 import { EXTERNAL_ROUTES } from '../server/external/router';
 
 const { document: DOC } = verifyAnchor();
+
+// ===========================================================================
+// Which text binds Apex
+// ===========================================================================
+// Apex boots v1.1.0 while the ecosystem has moved to v1.1.1. That is a
+// determination, not drift, and these tests are what keep it one. A record
+// nothing checks decays into a stale comment.
+
+test('the document on disk is the text Apex ratified', () => {
+  assert.equal(String(DOC.ratification), RATIFICATION.version);
+  assert.doesNotThrow(() => assertRatified(String(DOC.ratification)));
+});
+
+test('an unratified text is refused, not merged', () => {
+  // The realistic accident: the ecosystem's constitution synced in because the
+  // filename matches, lock regenerated alongside it. Every integrity check
+  // still passes. This is the one that does not.
+  assert.throws(
+    () => assertRatified(RATIFICATION.ecosystemAmendmentNotAdopted),
+    (err: unknown) => err instanceof RatificationMismatch,
+  );
+});
+
+test('the refusal says which side is authoritative, not just that they differ', () => {
+  // "expected X got Y" invites someone to make Y equal X by editing whichever
+  // side is easier. The message has to name what adopting the other requires.
+  let message = '';
+  try { assertRatified('9.9.9'); } catch (err) { message = (err as Error).message; }
+  assert.match(message, /sovereign/i);
+  assert.match(message, /Inspectorate/);
+  assert.match(message, /CONSTITUTION-VERSION\.md/);
+  assert.match(message, /Refusing to start/);
+});
+
+test('the ecosystem amendment is recorded as considered, not unknown', () => {
+  // "We decided not to adopt v1.1.1" and "nobody has looked at v1.1.1" are the
+  // entire audit question. Only the first is defensible.
+  assert.equal(RATIFICATION.determination, 'sovereign-not-bound');
+  assert.notEqual(RATIFICATION.ecosystemAmendmentNotAdopted, RATIFICATION.version);
+  assert.ok(RATIFICATION.determinedOn, 'a determination with no date is a rumour');
+});
+
+test('adopting an amendment cannot be a silent edit', () => {
+  // Bumping constitution.yaml alone fails the boot assertion; bumping
+  // RATIFICATION alone fails it too. Both must move, which forces the change
+  // through a person who has to write down why.
+  const yaml = fs.readFileSync('constitution/constitution.yaml', 'utf8');
+  assert.equal(/^version:\s*(\S+)\s*$/m.exec(yaml)?.[1], RATIFICATION.version);
+});
 
 // ===========================================================================
 // Sovereignty — Apex seats its own Inspectorate and defers to nobody
