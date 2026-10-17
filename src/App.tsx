@@ -14,7 +14,7 @@ import { AuthModal } from './components/AuthModal';
 import { ToastContainer } from './components/ToastContainer';
 import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { IntroSequence, hasSeenIntro } from './components/IntroSequence';
+
 import { LaunchPage } from './components/LaunchPage';
 import { useAutoLogout } from './hooks/useAutoLogout';
 import { api } from './lib/api';
@@ -34,10 +34,10 @@ export default function App() {
    * returning visitor for one frame — which is exactly the thing a "play once"
    * rule exists to prevent.
    */
-  const [stage, setStage] = useState<'intro' | 'launch' | 'workspace'>(() =>
-    hasSeenIntro() ? 'launch' : 'intro',
-  );
-  const [replayIntro, setReplayIntro] = useState(false);
+  // The film used to be a stage of its own — a full-screen splash that owned
+  // the viewport before the app existed. It is now the launch page's hero, so
+  // there is no arrival state in which the product is not yet on screen.
+  const [stage, setStage] = useState<'launch' | 'workspace'>('launch');
   const [activeTab, setActiveTab] = useState<ActiveTab>('command_center');
   const [user, setUser] = useState<User | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
@@ -287,12 +287,6 @@ export default function App() {
     });
   };
 
-  // Stable identity: IntroSequence memoises its `finish` over this callback, and
-  // an inline arrow here would give it a new one on every render.
-  const handleIntroComplete = useCallback(() => {
-    setReplayIntro(false);
-    setStage('launch');
-  }, []);
 
   /*
    * A returning, signed-in visitor should not be shown a landing page. The
@@ -302,12 +296,6 @@ export default function App() {
   useEffect(() => {
     if (sessionChecked && user && stage === 'launch') setStage('workspace');
   }, [sessionChecked, user, stage]);
-
-  if (stage === 'intro') {
-    return (
-      <IntroSequence force={replayIntro} onComplete={handleIntroComplete} />
-    );
-  }
 
   if (stage === 'launch') {
     return (
@@ -323,8 +311,9 @@ export default function App() {
           }}
           onExplore={() => setStage('workspace')}
           onReplayIntro={() => {
-            setReplayIntro(true);
-            setStage('intro');
+            // The film is the hero now; scroll back to it rather than
+            // re-entering a stage that no longer exists.
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />

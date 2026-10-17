@@ -1,12 +1,29 @@
 import React from 'react';
 import { ArrowRight, Boxes, Eye, KeyRound, PlayCircle, ShieldCheck, Sparkles } from 'lucide-react';
 import { Alert, Button, GlassPanel } from '../design';
+import { VideoHero } from './VideoHero';
 
 /*
- * The launch page — what the intro dissolves into.
+ * The launch page.
  *
  * Two jobs and no others: get an invited person signed up, and let an uninvited
  * one look around. Everything on this page serves one of those.
+ *
+ * THE FILM IS THE PAGE NOW
+ * ------------------------
+ * It opens on the film, full-bleed, with the headline over it. Silent, looping,
+ * from the first frame, on every visit — which is what a brand film on a
+ * landing page is supposed to do. See VideoHero.tsx for why muted is the
+ * design rather than a disappointment.
+ *
+ * CTA ORDER IS DELIBERATE AND IT CHANGED
+ * --------------------------------------
+ * "Redeem an invite" used to be primary. For anyone arriving from an ad that
+ * is a locked door: the overwhelming majority of strangers do not have a code,
+ * and making the loudest button the one they cannot press is how a campaign
+ * spends money to produce a bounce. "Look around" works for everybody and is
+ * now the primary action; the invite path keeps its place for the people who
+ * were sent here with a code in hand.
  *
  * It is deliberately honest about being a closed beta. A landing page that
  * hides the invite requirement until after someone has filled in a form is how
@@ -62,69 +79,73 @@ export const LaunchPage: React.FC<Props> = ({ onSignUp, onSignIn, onExplore, onR
       }}
     />
 
-    <div className="relative mx-auto max-w-5xl px-6 py-14 md:py-20">
-      {/* ------------------------------------------------------------ mark */}
-      <header className="flex flex-col items-center text-center">
-        <img
-          src="/media/logo-reverse-512.png"
-          alt="Urban Visions Enterprises — V12 Multimedia"
-          width={232}
-          height={267}
-          className="mb-7 w-[168px] md:w-[232px] h-auto"
-          // Above the fold and the largest paint on the page: eager, and
-          // high-priority so it is not queued behind the video.
-          loading="eager"
-          decoding="sync"
-        />
+    {/* --------------------------------------------------------- the film */}
+    <VideoHero>
+    <header className="flex flex-col items-center text-center">
+      <img
+        src="/media/logo-reverse-512.png"
+        alt="Urban Visions Enterprises — V12 Multimedia"
+        width={232}
+        height={267}
+        className="mb-7 w-[150px] md:w-[200px] h-auto drop-shadow-[0_2px_24px_rgba(0,0,0,0.6)]"
+        // Above the fold and the largest paint on the page: eager, and
+        // high-priority so it is not queued behind the video.
+        loading="eager"
+        decoding="sync"
+      />
 
-        <p
-          className="text-[11px] uppercase tracking-[0.32em] mb-3"
-          style={{ color: 'var(--ink-muted)' }}
+      <p
+        className="text-[11px] uppercase tracking-[0.32em] mb-3"
+        style={{ color: 'var(--ink-muted)' }}
+      >
+        Urban Visions Enterprises
+      </p>
+
+      <h1 className="text-3xl md:text-5xl font-semibold leading-tight max-w-3xl">
+        V12 Apex Atlas
+      </h1>
+
+      <p
+        className="mt-4 text-sm md:text-base max-w-2xl leading-relaxed"
+        style={{ color: 'var(--ink-secondary)' }}
+      >
+        An agentic operations workspace for multimedia production. A digital twin of your production
+        and logistics network, a zero-loss settlement engine over the inventory it holds, and a
+        hash-chained record of every decision — including the refusals.
+      </p>
+
+      {/* --------------------------------------------------------- actions */}
+      <div className="mt-9 flex flex-col sm:flex-row items-center gap-3">
+        <Button
+          variant="primary"
+          icon={<Eye className="w-4 h-4" aria-hidden="true" />}
+          onClick={onExplore}
         >
-          Urban Visions Enterprises
-        </p>
-
-        <h1 className="text-3xl md:text-5xl font-semibold leading-tight max-w-3xl">
-          V12 Apex Atlas
-        </h1>
-
-        <p
-          className="mt-4 text-sm md:text-base max-w-2xl leading-relaxed"
-          style={{ color: 'var(--ink-secondary)' }}
+          See it working
+        </Button>
+        <Button
+          variant="secondary"
+          icon={<KeyRound className="w-4 h-4" aria-hidden="true" />}
+          onClick={onSignUp}
         >
-          An agentic operations workspace for multimedia production. A digital twin of your production
-          and logistics network, a zero-loss settlement engine over the inventory it holds, and a
-          hash-chained record of every decision — including the refusals.
-        </p>
+          Redeem an invite
+        </Button>
+        <Button variant="ghost" onClick={onSignIn}>
+          Sign in
+        </Button>
+      </div>
 
-        {/* --------------------------------------------------------- actions */}
-        <div className="mt-9 flex flex-col sm:flex-row items-center gap-3">
-          <Button
-            variant="primary"
-            icon={<KeyRound className="w-4 h-4" aria-hidden="true" />}
-            onClick={onSignUp}
-          >
-            Redeem an invite
-          </Button>
-          <Button variant="secondary" onClick={onSignIn}>
-            Sign in
-          </Button>
-          <Button
-            variant="ghost"
-            icon={<Eye className="w-4 h-4" aria-hidden="true" />}
-            onClick={onExplore}
-          >
-            Look around first
-          </Button>
-        </div>
+      <div className="mt-6 w-full max-w-xl">
+        <Alert role="info" title="Closed beta." live="none">
+          &ldquo;Look around&rdquo; opens the workspace on a shared demo book — real software, sample
+          data, nothing to sign. Registration itself needs an invite code.
+        </Alert>
+      </div>
+    </header>
+    </VideoHero>
 
-        <div className="mt-6 w-full max-w-xl">
-          <Alert role="info" title="Closed beta." live="none">
-            Registration needs an invite code. &ldquo;Look around&rdquo; opens the workspace on a shared
-            demo book — real software, sample data, nothing to sign.
-          </Alert>
-        </div>
-      </header>
+    <div className="relative mx-auto max-w-5xl px-6 pb-14 pt-12 md:pb-20">
+
 
       {/* --------------------------------------------------------- pillars */}
       <section className="mt-16 grid grid-cols-1 md:grid-cols-3 gap-4" aria-label="What it does">
