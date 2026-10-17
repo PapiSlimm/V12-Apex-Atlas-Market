@@ -1,0 +1,11 @@
+# The MARKETING host. This one is meant to be found.
+#
+# The application host (v12-apex-atlas.onrender.com) carries noindex and
+# Disallow: / and keeps them. Indexing an app host is how staging
+# environments, customer subdomains and password-reset URLs reach search
+# results. Two hosts, two policies, on purpose.
+
+User-agent: *
+Allow: /
+
+Sitemap: https://apexatlas.v12multimedia.com/sitemap.xml

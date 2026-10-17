@@ -30,6 +30,32 @@ databases:
     ipAllowList: []   # No public connections. The web service reaches it internally.
 
 services:
+  # ---------------------------------------------------------------------
+  # The MARKETING host. Separate service, separate policy, on purpose.
+  #
+  # The app below carries noindex and Disallow: / and keeps them — indexing
+  # an application host is how staging environments and password-reset URLs
+  # reach search results. This one is static, indexable, has no build step
+  # and no framework, so it cannot break when the app's dependencies move.
+  # ---------------------------------------------------------------------
+  - type: web
+    name: v12-apex-atlas-marketing
+    runtime: static
+    staticPublishPath: ./marketing
+    branch: main
+    buildCommand: ""
+    pullRequestPreviewsEnabled: false
+    headers:
+      - path: /media/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+
   - type: web
     name: v12-apex-atlas
     runtime: docker

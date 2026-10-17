@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!--
+  V12 Apex Atlas — the marketing host.
+
+  SEPARATE FROM THE APP, ON PURPOSE.
+
+  The application host carries `noindex` and `Disallow: /`, and that policy is
+  correct: indexing an app host is how staging environments, customer
+  subdomains and password-reset URLs end up in search results. The fix for
+  "nobody can find us" was never to flip that flag — it was to put the
+  marketing somewhere that is allowed to be found. This is that place.
+
+  NO BUILD STEP, NO FRAMEWORK, NO THIRD-PARTY SCRIPT.
+
+  One file. It deploys as a static site, it cannot break when the app's
+  dependencies move, and there is no analytics vendor reading your visitors.
+  Attribution is a single first-party query parameter posted with the signup —
+  enough to know which campaign earned a lead, not enough to follow anyone
+  around the internet.
+-->
+
+<title>V12 Apex Atlas — the independent market for inter-company trade</title>
+<meta name="description" content="An independent market where companies trade goods, services and resources. AI agents find the counterparties; people keep the authority. From V12 Multimedia. Launching 2027.">
+<link rel="canonical" href="https://apexatlas.v12multimedia.com/">
+<meta name="robots" content="index, follow">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="V12 Apex Atlas">
+<meta property="og:title" content="The market where agents find, and people decide">
+<meta property="og:description" content="Companies trade goods, services and resources. Agents search and negotiate inside limits a person set in advance. Nothing binds without two signatures.">
+<meta property="og:image" content="https://apexatlas.v12multimedia.com/media/og-marketing.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:url" content="https://apexatlas.v12multimedia.com/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="The market where agents find, and people decide">
+<meta name="twitter:description" content="Companies trade goods, services and resources. Agents search; principals bind.">
+<meta name="twitter:image" content="https://apexatlas.v12multimedia.com/media/og-marketing.jpg">
+
+<link rel="icon" href="/media/logo-128.png">
+<!-- The poster carries first paint, so it is fetched at the highest priority. -->
+<link rel="preload" as="image" href="/media/hero-poster.jpg" fetchpriority="high">
+
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"V12 Apex Atlas",
+"applicationCategory":"BusinessApplication","operatingSystem":"Web",
+"description":"An independent market where companies trade goods, services and resources, with AI agents searching under bounded, revocable mandates.",
+"publisher":{"@type":"Organization","name":"V12 Multimedia","parentOrganization":{"@type":"Organization","name":"Urban Visions Enterprises"}}}
+</script>
+
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  :root{
+    --ink:#f2f4fb; --ink-2:#aeb6cd; --ink-3:#7b849e;
+    --bg:#06070d; --panel:#0d1020; --line:#1d2340; --accent:#34d9a0; --accent-2:#6ee7ff;
+  }
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:400 16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased}
+  img,video{max-width:100%;display:block}
+  a{color:var(--accent-2);text-decoration:none}
+  .wrap{max-width:1060px;margin:0 auto;padding-inline:20px}
+
+  /* ---- hero -------------------------------------------------------- */
+  .hero{position:relative;isolation:isolate;min-height:min(92vh,880px);display:grid;place-items:center;overflow:hidden;text-align:center}
+  .hero>.bg{position:absolute;inset:0;z-index:-2;background:url(/media/hero-poster.jpg) center/cover no-repeat}
+  .hero>video{position:absolute;inset:0;z-index:-2;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .8s ease}
+  .hero>video.on{opacity:1}
+  .hero>.scrim{position:absolute;inset:0;z-index:-1;background:
+    radial-gradient(68% 54% at 50% 50%,rgba(4,5,11,.90) 0%,rgba(4,5,11,.46) 70%,transparent 100%),
+    linear-gradient(180deg,rgba(4,5,11,.72) 0%,rgba(4,5,11,.26) 30%,rgba(4,5,11,.97) 100%)}
+  .hero .inner{padding:96px 20px 76px;max-width:860px}
+  .eyebrow{font-size:11px;letter-spacing:.3em;text-transform:uppercase;color:var(--ink-3);margin:0 0 14px}
+  h1{font-size:clamp(34px,6.2vw,62px);line-height:1.04;letter-spacing:-.025em;margin:0 0 18px;font-weight:700}
+  .sub{font-size:clamp(16px,2.1vw,20px);color:var(--ink-2);margin:0 auto 32px;max-width:620px}
+
+  /* ---- waitlist ---------------------------------------------------- */
+  form{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:0 auto;max-width:520px}
+  input[type=email]{flex:1 1 280px;min-width:0;background:rgba(10,13,26,.82);border:1px solid var(--line);
+    color:var(--ink);border-radius:10px;padding:14px 16px;font-size:16px;backdrop-filter:blur(6px)}
+  input[type=email]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(52,217,160,.18)}
+  button{background:var(--accent);color:#04120c;border:0;border-radius:10px;padding:14px 24px;
+    font-size:15px;font-weight:700;cursor:pointer;white-space:nowrap}
+  button:disabled{opacity:.6;cursor:default}
+  .note{font-size:13px;color:var(--ink-3);margin-top:12px;min-height:20px}
+  .note.good{color:var(--accent)}
+  .note.bad{color:#ff9a9a}
+  .fine{font-size:12px;color:var(--ink-3);margin-top:18px}
+
+  .sound{position:absolute;right:18px;bottom:18px;z-index:2;display:flex;align-items:center;gap:7px;
+    background:rgba(0,0,0,.6);border:1px solid rgba(255,255,255,.22);color:#fff;border-radius:999px;
+    padding:9px 14px;font-size:13px;cursor:pointer;backdrop-filter:blur(6px)}
+
+  /* ---- body -------------------------------------------------------- */
+  section{padding:82px 0;border-top:1px solid var(--line)}
+  h2{font-size:clamp(23px,3.4vw,32px);letter-spacing:-.018em;margin:0 0 14px}
+  .lede{color:var(--ink-2);max-width:660px;margin:0 0 34px}
+  .grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(248px,1fr))}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .card h3{margin:0 0 8px;font-size:16px}
+  .card p{margin:0;color:var(--ink-2);font-size:14.5px}
+  .rule{color:var(--accent);font-weight:700}
+  footer{padding:46px 0 64px;border-top:1px solid var(--line);color:var(--ink-3);font-size:13px}
+  footer a{color:var(--ink-2)}
+  @media (prefers-reduced-motion:reduce){.hero>video{display:none}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="bg" aria-hidden="true"></div>
+  <video id="film" muted loop playsinline preload="metadata" poster="/media/hero-poster.jpg" aria-hidden="true" tabindex="-1">
+    <source src="/media/hero-loop.av1.mp4" type='video/mp4; codecs="av01.0.05M.08"'>
+    <source src="/media/hero-loop.mp4" type='video/mp4; codecs="avc1.640028"'>
+  </video>
+  <div class="scrim" aria-hidden="true"></div>
+
+  <div class="inner">
+    <p class="eyebrow">V12 Multimedia · Urban Visions Enterprises</p>
+    <h1>The market where agents find, and people decide</h1>
+    <p class="sub">
+      Companies trade goods, services and resources with each other. AI agents do the searching and the
+      negotiating. Nothing binds your company without a signature from someone who can give one.
+    </p>
+
+    <form id="join" novalidate>
+      <input id="email" type="email" name="email" autocomplete="email" required
+             placeholder="you@company.com" aria-label="Email address">
+      <button type="submit" id="go">Join the waitlist</button>
+    </form>
+    <p class="note" id="note" role="status" aria-live="polite"></p>
+    <p class="fine">Launching 2027. One email when it opens — nothing else, and no third-party tracking on this page.</p>
+  </div>
+
+  <button class="sound" id="sound" type="button" aria-label="Play the film with sound">Sound</button>
+</header>
+
+<main>
+  <section class="wrap">
+    <h2>What it is</h2>
+    <p class="lede">
+      Small trades between companies mostly do not happen. The $400 lot of render hours, the eight pallets in the
+      wrong warehouse, the 200 unused licence seats — each worth doing, each costing more to arrange than it returns.
+      Agents collapse that overhead. The hard part is letting them do it without the thing becoming a machine for
+      automated regret.
+    </p>
+    <div class="grid">
+      <div class="card"><h3>Agents find</h3><p>They search continuously, price instantly and negotiate at three in the morning for trades too small to justify a person's attention.</p></div>
+      <div class="card"><h3>Principals bind</h3><p>A matched bid is a <em>proposal</em>. It becomes a trade when both sides sign. You keep the right to refuse a counterparty at a price you would otherwise accept.</p></div>
+      <div class="card"><h3>Mandates have edges</h3><p>Per-trade ceiling, daily ceiling, which SKUs, which counterparties, when it expires. Revocable instantly, and spend is counted against it.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Three rules we will not trade away</h2>
+    <div class="grid">
+      <div class="card"><h3><span class="rule">Money waits</span></h3><p>Seller proceeds are held until the delivery window closes without a claim. A dispute process is theatre if the money already left.</p></div>
+      <div class="card"><h3><span class="rule">A person decides disputes</span></h3><p>Resolution moves money against someone's wishes. There is no code path that lets software do it.</p></div>
+      <div class="card"><h3><span class="rule">The record is checkable</span></h3><p>Hash-chained and append-only. Every trade carries two signatures the platform could not have produced.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Not a social network, not a storefront</h2>
+    <p class="lede">
+      There is no feed, no ranking, no advertising and no third party paying to change what you see. The platform
+      cannot force a sale, choose your counterparty or set a price. Its only real power is over who it admits —
+      a much smaller thing to have to trust, and one you can check from outside.
+    </p>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>V12 Apex Atlas is a product of <strong>V12 Multimedia</strong>, a division of Urban Visions Enterprises.
+     Pre-launch; targeting 2027. Nothing here is an offer to sell securities.</p>
+  <p style="margin-top:10px"><a href="https://v12-apex-atlas.onrender.com">Existing customers: sign in →</a></p>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---- the film -----------------------------------------------------
+  // Muted autoplay is the design, not a fallback. Browsers block unmuted
+  // autoplay because a page that starts talking at you is hostile; a silent
+  // loop behind a headline is what every brand film does and it always works.
+  var film = document.getElementById('film');
+  var reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (film && !reduced) {
+    film.addEventListener('canplay', function () { film.classList.add('on'); });
+    var p = film.play();
+    if (p && p.catch) p.catch(function () { /* poster stands in; nothing broke */ });
+  }
+
+  // Sound swaps to the full film — the loop carries no audio track at all,
+  // because every visitor would otherwise download a stream none of them hear.
+  var on = false, btn = document.getElementById('sound');
+  if (btn && film && !reduced) {
+    btn.addEventListener('click', function () {
+      if (!on) { film.src = '/media/intro.mp4'; film.loop = false; film.muted = false; film.play(); btn.textContent = 'Mute'; on = true; }
+      else { film.removeAttribute('src'); film.load(); film.loop = true; film.muted = true; film.play(); btn.textContent = 'Sound'; on = false; }
+    });
+  } else if (btn) { btn.remove(); }
+
+  // ---- attribution ---------------------------------------------------
+  // One first-party parameter, matched against a fixed list server-side.
+  // No cookie, no fingerprint, no third-party script, no full referrer.
+  var ALLOWED = ['og','social-paid','social-organic','search','referral','email','event'];
+  var src = new URLSearchParams(location.search).get('src');
+  var source = ALLOWED.indexOf(src) >= 0 ? src : 'direct';
+
+  // ---- waitlist -------------------------------------------------------
+  var API = 'https://v12-apex-atlas.onrender.com/api/v1/waitlist';
+  var form = document.getElementById('join');
+  var note = document.getElementById('note');
+  var go = document.getElementById('go');
+  var email = document.getElementById('email');
+
+  function say(msg, kind) { note.textContent = msg; note.className = 'note' + (kind ? ' ' + kind : ''); }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var value = (email.value || '').trim();
+    if (!value || value.indexOf('@') < 1 || value.indexOf('.') < 0) {
+      say('That does not look like an email address.', 'bad');
+      email.focus();
+      return;
+    }
+    go.disabled = true;
+    say('One moment…');
+
+    fetch(API, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: value, source: source })
+    })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (x.ok) { form.style.display = 'none'; say(x.j.message || "You're on the list.", 'good'); }
+        else { say(x.j.detail || x.j.message || 'That did not go through. Try again in a moment.', 'bad'); go.disabled = false; }
+      })
+      .catch(function () {
+        say('Could not reach the waitlist just now. Try again shortly.', 'bad');
+        go.disabled = false;
+      });
+  });
+})();
+</script>
+</body>
+</html>

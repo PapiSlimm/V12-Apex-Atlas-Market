@@ -38,7 +38,7 @@ const types = (dialect: Dialect) => ({
   text: 'TEXT',
 });
 
-export const MARKET_TABLES = ['market_inventory', 'market_listings', 'market_corrections', 'external_keys'] as const;
+export const MARKET_TABLES = ['market_inventory', 'market_listings', 'market_corrections', 'external_keys', 'waitlist'] as const;
 
 export function marketDdl(dialect: Dialect): string[] {
   const t = types(dialect);
@@ -105,7 +105,34 @@ export function marketDdl(dialect: Dialect): string[] {
        rate_per_minute ${t.int}  NOT NULL DEFAULT 60
      )`,
 
+    /*
+     * Marketing leads. DELIBERATELY NOT TENANT DATA, and the distinction is
+     * the reason this table looks different from every other one here.
+     *
+     * A waitlist signup arrives from an unauthenticated stranger on a public
+     * marketing page. It belongs to nobody's tenancy — there is no tenant yet,
+     * that is the entire point of a waitlist — so a tenant_id column would be
+     * a lie and a tenant policy would have nothing to enforce.
+     *
+     * What follows from that, and is enforced rather than hoped:
+     *   - No tenant_id, so no path from marketing traffic into tenant rows.
+     *   - Absent from RLS_TABLES, for the same reason external_keys is: a
+     *     policy cannot scope rows that belong to no tenant.
+     *   - `email_hash` is UNIQUE, not `email`. Re-submitting is idempotent
+     *     without the index itself becoming a membership oracle.
+     *   - `source` is a short opaque label, never a free-text URL. A full
+     *     referrer is a tracking surface and this table is not one.
+     */
+    `CREATE TABLE IF NOT EXISTS waitlist (
+       id         ${t.text} PRIMARY KEY,
+       email      ${t.text} NOT NULL,
+       email_hash ${t.text} NOT NULL UNIQUE,
+       source     ${t.text} NOT NULL,
+       created_at ${t.big}  NOT NULL
+     )`,
+
     `CREATE INDEX IF NOT EXISTS idx_market_corrections_trade ON market_corrections (tenant_id, trade_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_waitlist_created ON waitlist (created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_external_keys_tenant ON external_keys (tenant_id)`,
   ];
 }
@@ -165,6 +192,10 @@ export const RLS_TABLES = [
   'market_listings',
   'market_corrections',
   /*
+   * waitlist is DELIBERATELY ABSENT, and for a different reason than
+   * external_keys: its rows belong to no tenant at all. A waitlist signup
+   * happens before there is a tenancy to belong to. See its DDL above.
+   *
    * external_keys is DELIBERATELY ABSENT.
    *
    * A presented API key is looked up by its public handle before any tenant is
