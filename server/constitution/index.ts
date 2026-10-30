@@ -12,6 +12,7 @@ import fs from 'fs';
 import path from 'path';
 import { verifyAnchor, ConstitutionAnchorError, type ConstitutionDocument } from './anchor';
 import { SanctionsEngine, type AuditSink } from './sanctions';
+import { assessSeatRegister, renderSeatFindings, hasFatal, type SeatRecord } from './seats';
 import { Inspectorate } from './release';
 import { ConstitutionEngine, type EnginePosture } from './engine';
 import type { InspectorGeneral } from './types';
@@ -146,6 +147,21 @@ export function bootConstitution(options: BootOptions): BootedConstitution {
   if (fs.existsSync(seatsFile)) {
     try {
       const raw = JSON.parse(fs.readFileSync(seatsFile, 'utf8')) as { inspectors: InspectorGeneral[] };
+      const roster = (raw.inspectors ?? []) as unknown as SeatRecord[];
+
+      // Count the seats, and then look at them. `3/3 seated` is a true
+      // sentence about a register that may be one person holding three keys —
+      // and the rules that matter most (§13.2 unanimity, self-certification
+      // being catastrophic) are exactly the ones that assumption breaks.
+      const seatFindings = assessSeatRegister(roster);
+      for (const line of renderSeatFindings(seatFindings)) console.warn(line);
+      if (hasFatal(seatFindings)) {
+        return fatal(
+          'INSPECTORATE SEAT REGISTER UNSOUND\n' +
+            renderSeatFindings(seatFindings.filter((f) => f.severity === 'fatal')).join('\n'),
+        ) as never;
+      }
+
       for (const inspector of raw.inspectors ?? []) inspectorate.seat(inspector);
     } catch (err) {
       // A malformed seat register is worse than an absent one: it suggests
