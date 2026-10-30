@@ -46,11 +46,44 @@ import type { Rationale } from '../constitution/types';
 export interface MarketPort {
   getOffer(id: string): Promise<Offer | null>;
   /**
+   * Make the offer durable.
+   *
+   * WHY THE OBLIGATION IS ON THE PORT AND NOT ON THE CALLER
+   * ------------------------------------------------------
+   * `postOffer` has already spent something by the time it has an `Offer` in
+   * hand: the seller's capacity is committed against their own position, and a
+   * listing has been recorded. Those are writes. Returning an `Offer` object
+   * and trusting whoever called the engine to store it makes the engine's own
+   * effects conditional on a caller's diligence — and the failure is silent.
+   * Nothing throws; the reservation simply sits there, consuming capacity for
+   * an offer no `getOffer`, no `listOpen` and no `reconcile` can ever find.
+   * That is an orphaned reservation, and the seller discovers it as stock they
+   * can see on the shelf but cannot sell.
+   *
+   * Putting the write behind the port keeps the engine's rule intact — every
+   * effect this file causes, it causes itself — while leaving WHERE the row
+   * lands to the adapter, which is the whole point of the port.
+   */
+  saveOffer(offer: Offer): Promise<void>;
+  /**
    * Compare-and-swap. Reduces `quantityAvailable` by `quantity` ONLY IF it
    * currently equals `expected`. Returns rows changed: 1 won, 0 lost the race.
    */
   reserveQuantity(offerId: string, expected: number, quantity: number): Promise<number>;
   releaseQuantity(offerId: string, quantity: number): Promise<void>;
+
+  /**
+   * Make the bid durable.
+   *
+   * A `Bid` arrives at `acceptBid` as an argument — a proposal somebody else
+   * constructed — and the `Trade` that comes out names it by id. Nothing else
+   * in this engine writes it. Without this, every accepted trade carries a
+   * `bidId` pointing at a row that does not exist, and `provenance.reconcile`
+   * walks trade → offer → bid to prove a settlement is reconstructable. A
+   * dangling `bidId` is not a cosmetic gap: it is a chain that cannot be
+   * rebuilt, which is precisely the thing Article V requires of a price.
+   */
+  saveBid(bid: Bid): Promise<void>;
 
   saveTrade(trade: Trade): Promise<void>;
   getTrade(id: string): Promise<Trade | null>;
@@ -182,6 +215,16 @@ export class MarketEngine {
       }
     }
 
+    /*
+     * `recordListing` stays BEFORE the offer write, deliberately.
+     *
+     * It is the counter that `requireAccounting` reads to decide whether this
+     * seller is selling the same thing twice. If the offer write below fails,
+     * this leaves the count one too HIGH — which only makes the next listing
+     * of this SKU stricter. The opposite order fails the opposite way: an
+     * offer that exists with no listing recorded makes the next one laxer,
+     * and a control that fails open is not a control.
+     */
     await this.port.recordListing(args.seller, args.listing.sku, now);
 
     const offer: Offer = {
@@ -196,6 +239,53 @@ export class MarketEngine {
       expiresAt: args.expiresAt,
       rationale: args.rationale,
     };
+
+    /*
+     * ORDER: RESERVE FIRST, PERSIST SECOND, COMPENSATE ON FAILURE.
+     *
+     * The question is which of two visible states is safe to exist alone for
+     * the width of one await, because exactly one of them must:
+     *
+     *   offer visible, capacity NOT reserved — the offer is takeable and
+     *     nothing backs it. A buyer can accept it in that window and the
+     *     seller is oversold: the exact failure `inventory.ts` exists to
+     *     prevent, reintroduced by the ordering of two writes.
+     *
+     *   capacity reserved, offer NOT yet visible — the seller's own available
+     *     stock reads low by `args.quantity` until the next line lands. No
+     *     buyer can act on it, no trade can reference it, and the only harm
+     *     is a brief understatement of the seller's own capacity.
+     *
+     * Understating one seller's capacity for a millisecond is recoverable.
+     * Overselling is not — it is a promise to a counterparty. So the
+     * reservation goes first, and the offer write is what closes the gap.
+     *
+     * THIS IS NOT ATOMIC, AND SAYING SO IS THE POINT.
+     *
+     * `saveInventory` and `saveOffer` are two independent port calls. There
+     * is no transaction spanning them, because `MarketPort` exposes no way to
+     * open one — `commitSettlement` is the only transactional method here and
+     * it is scoped to settlement. So a failed offer write is handled by
+     * COMPENSATION, not rollback: the catch below releases the units it
+     * reserved, mirroring what `acceptBid` does for `saveTrade`.
+     *
+     * Compensation is strictly weaker than atomicity and it fails in one
+     * specific way: if the process dies between the reservation and the
+     * release — or the release itself fails — the units stay committed
+     * against an offer that was never written. That is the orphaned
+     * reservation this change exists to remove, narrowed from "every posted
+     * offer" to "a crash inside one catch block". It is not zero. Closing it
+     * properly needs a port method that writes the position and the offer in
+     * one transaction; until that exists, `detectPhantomSupply` and
+     * `reconcile` are what surface the residue.
+     */
+    try {
+      await this.port.saveOffer(offer);
+    } catch (err) {
+      await this.releaseReservation(args.seller, args.listing.sku, args.quantity, now);
+      throw err;
+    }
+
     await this.port.audit({
       event: 'market.offer.posted', participant: args.seller, outcome: 'allowed',
       detail: { offerId: offer.id, sku: args.listing.sku, quantity: args.quantity },
@@ -283,10 +373,27 @@ export class MarketEngine {
     };
 
     try {
+      /*
+       * ORDER: THE BID BEFORE THE TRADE THAT NAMES IT.
+       *
+       * `trade.bidId` is a reference, and a reference written before its
+       * referent is a window in which the trade is readable and the bid is
+       * not. `provenance.reconcile` walks trade → offer → bid; a reader
+       * arriving inside that window sees an unreconstructable chain and
+       * cannot tell it from a genuinely broken one.
+       *
+       * Reversed, the worst case is an orphan bid — a stored proposal with no
+       * trade — which reads as "this bid was never accepted". That is a true
+       * statement about a bid that was not, in the end, accepted, and nothing
+       * downstream treats it as a fault.
+       *
+       * Both writes are inside the same compensation: the reservation must
+       * not survive EITHER failing, or the offer silently loses inventory to
+       * a trade that does not exist.
+       */
+      await this.port.saveBid(bid);
       await this.port.saveTrade(trade);
     } catch (err) {
-      // The reservation must not survive a failed trade write, or the offer
-      // silently loses inventory to a trade that does not exist.
       await this.port.releaseQuantity(offer.id, bid.quantity);
       throw err;
     }
@@ -374,17 +481,21 @@ export class MarketEngine {
       });
     }
 
+    // Both parties' audit entries are written by `commitSettlement`, INSIDE the
+    // same transaction as the legs — that is the contract on `MarketPort`, and
+    // it is the only way the record and the money cannot disagree.
+    //
+    // This method used to emit the two `market.settlement.committed` entries
+    // again here, after the transaction returned. That produced four entries
+    // for one settlement, and the two written out here were the dangerous
+    // pair: they are not covered by the transaction, so a rollback of the
+    // settlement left behind a chained, hash-linked claim that it had
+    // happened. An audit log is only worth the thing it cannot say falsely.
+    //
+    // A settlement is still recorded for BOTH sides — a settlement neither
+    // party can see in their own record is not one they can rely on. It is
+    // recorded once each, by the component that can make it atomic.
     await this.port.commitSettlement(outcome.record, trade);
-    await this.port.audit({
-      event: 'market.settlement.committed', participant: trade.buyer, outcome: 'allowed',
-      detail: { tradeId, digest: outcome.record.digest, gross: trade.grossAmount.toString() },
-    });
-    // Recorded for BOTH sides — a settlement neither party can see in their own
-    // record is not a settlement they can rely on.
-    await this.port.audit({
-      event: 'market.settlement.committed', participant: trade.seller, outcome: 'allowed',
-      detail: { tradeId, digest: outcome.record.digest, gross: trade.grossAmount.toString() },
-    });
 
     return { ok: true, value: outcome.record };
   }
@@ -437,6 +548,34 @@ export class MarketEngine {
           'Another agent of yours is writing to it concurrently. Try again.',
       },
     };
+  }
+
+  /**
+   * Give back units reserved for an offer that, in the end, was never written.
+   *
+   * The compensating half of `postOffer`'s reserve-then-persist. It is
+   * best-effort by construction: the position may have moved under another
+   * agent of the same seller between the reservation and here, so the
+   * compare-and-swap is retried once against a fresh read — the same shape
+   * `withdrawOffer` uses, for the same reason. If it still loses, or the
+   * position has gone, the units stay committed and the residue is left for
+   * `reconcile` to report rather than papered over with an unconditional
+   * write that could clobber a concurrent writer.
+   */
+  private async releaseReservation(
+    seller: ParticipantId,
+    sku: string,
+    quantity: number,
+    now: number,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const position = await this.port.inventoryFor(seller, sku);
+      if (!position) return;
+      const released = releaseInventory(position, quantity, now);
+      if (!released.ok) return;
+      const rows = await this.port.saveInventory(released.value, position.updatedAt);
+      if (rows === 1) return;
+    }
   }
 
   /**

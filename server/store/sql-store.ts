@@ -39,8 +39,21 @@ import type { Fill, Order } from '../assets/types';
 import { emptyUsage, type AiUsage, type Invite, type RedeemResult, type UsageDelta } from './beta';
 import { GENESIS_HASH, hashEntry, verifyChain } from './chain';
 import type { CorrectionRecord, ExternalKeyRecord, Scope } from './types';
+import type { WaitlistEntry } from '../marketing/waitlist';
 import type { InventoryPosition, SkuKind } from '../market/inventory';
-import type { Leg, ParticipantId } from '../market/types';
+import type {
+  Bid,
+  Leg,
+  Offer,
+  OfferStatus,
+  ParticipantId,
+  SettlementRecord,
+  Trade,
+} from '../market/types';
+import { GENESIS, type ChainHeads, type Posting, type PostingKind } from '../market/provenance';
+import type { Mandate } from '../market/mandate';
+import { MoneyError, assertNotFloat, type Minor } from '../constitution/money';
+import type { Rationale } from '../constitution/types';
 import { migrateToTenancy, type MigrationReport } from './migrate';
 
 export type Row = Record<string, any>;
@@ -48,6 +61,50 @@ export type Row = Record<string, any>;
 const bool = (v: unknown) => (v ? 1 : 0);
 const unbool = (v: unknown) => v === 1 || v === true || v === '1' || v === 't';
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
+
+/*
+ * MONEY ACROSS THE DRIVER BOUNDARY
+ * --------------------------------
+ * `num` above is for counts, timestamps and sort orders. It must never touch a
+ * monetary column, because it is `Number()` — and `Number('9007199254740993')`
+ * is 9007199254740992. One penny, silently, for ever.
+ *
+ * Money is `Minor`: a bigint of integer minor units. These two functions are
+ * the only sanctioned crossings.
+ *
+ *   minorParam  — going OUT to the driver. A bigint, which node-postgres
+ *                 stringifies losslessly and better-sqlite3 binds natively to
+ *                 a 64-bit integer. A `number` is REFUSED here rather than
+ *                 converted: a float that got this far has already lost
+ *                 whatever it lost, and rounding it is laundering the error.
+ *
+ *   toMinor     — coming BACK. Every monetary column is read as
+ *                 `CAST(col AS TEXT)`, in both dialects, so what arrives is an
+ *                 exact decimal string regardless of what the driver would
+ *                 have done with a BIGINT. node-postgres hands back a string
+ *                 for int8 anyway; better-sqlite3 hands back a number and
+ *                 THROWS above 2^53 unless safe-integer mode is on globally,
+ *                 which would turn every other integer in this file into a
+ *                 bigint. Casting in the SELECT sidesteps both.
+ */
+const minorParam = (value: Minor, field: string): bigint => {
+  assertNotFloat(value, field);
+  if (typeof value !== 'bigint') {
+    throw new MoneyError('Article III §3.1', `${field} must be integer minor units, not ${typeof value}.`);
+  }
+  return value;
+};
+
+const toMinor = (value: unknown, field: string): Minor => {
+  assertNotFloat(value, field);
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return BigInt(value.trim());
+  throw new MoneyError(
+    'Article III §3.1',
+    `${field} came back from the database as ${JSON.stringify(value)}, which is not an exact integer.`,
+  );
+};
+
 
 export abstract class SqlStore implements Store {
   abstract readonly dialect: 'sqlite' | 'postgres';
@@ -998,6 +1055,179 @@ export abstract class SqlStore implements Store {
       memo: l.memo,
     }));
 
+  /*
+   * ------------------------------------------------------------------ the
+   * trade layer's column lists.
+   *
+   * Written out rather than `SELECT *` for one reason: every monetary column
+   * is CAST to text here. `SELECT *` would hand better-sqlite3 a raw 64-bit
+   * integer, which it refuses to return at all once the value passes 2^53 —
+   * and a market that cannot read back a large settlement is worse than one
+   * that reads it back wrong, because it fails on the trades that matter most.
+   */
+  private static readonly OFFER_COLUMNS =
+    `id, seller, sku, title, category, unit, CAST(unit_price AS TEXT) AS unit_price,
+     quantity_available, minimum_quantity, status, posted_at, expires_at, rationale`;
+
+  private static readonly BID_COLUMNS =
+    `id, offer_id, buyer, quantity, CAST(unit_price AS TEXT) AS unit_price,
+     placed_at, expires_at, rationale`;
+
+  private static readonly TRADE_COLUMNS =
+    `id, offer_id, bid_id, seller, buyer, sku, title, category, unit, quantity,
+     CAST(unit_price AS TEXT) AS unit_price,
+     CAST(gross_amount AS TEXT) AS gross_amount,
+     CAST(fee_amount AS TEXT) AS fee_amount,
+     status, authorisation_serial, proposed_at, settled_at, settlement_digest`;
+
+  private static readonly POSTING_COLUMNS =
+    `seq, id, kind, participant, account, CAST(amount AS TEXT) AS amount, memo, occurred_at,
+     trade_id, offer_id, bid_id, settlement_digest, authorisation_serial,
+     rationale_digest, counterparty, previous_digest, digest`;
+
+  private static readonly MANDATE_COLUMNS =
+    `id, participant, agent_id, granted_by_id, granted_by_name,
+     CAST(max_per_trade AS TEXT) AS max_per_trade,
+     CAST(max_per_day AS TEXT) AS max_per_day,
+     skus, counterparties, sides, granted_at, expires_at, revoked_at, signature`;
+
+  private toOffer = (r: Row): Offer => ({
+    id: String(r.id),
+    seller: String(r.seller) as ParticipantId,
+    listing: {
+      sku: String(r.sku),
+      title: String(r.title),
+      category: String(r.category),
+      unit: String(r.unit),
+    },
+    unitPrice: toMinor(r.unit_price, 'market_offers.unit_price'),
+    quantityAvailable: num(r.quantity_available),
+    minimumQuantity: num(r.minimum_quantity),
+    status: String(r.status) as OfferStatus,
+    postedAt: num(r.posted_at),
+    expiresAt: r.expires_at === null || r.expires_at === undefined ? null : num(r.expires_at),
+    rationale: JSON.parse(String(r.rationale)) as Rationale,
+  });
+
+  private toBid = (r: Row): Bid => ({
+    id: String(r.id),
+    offerId: String(r.offer_id),
+    buyer: String(r.buyer) as ParticipantId,
+    quantity: num(r.quantity),
+    unitPrice: toMinor(r.unit_price, 'market_bids.unit_price'),
+    placedAt: num(r.placed_at),
+    expiresAt: num(r.expires_at),
+    rationale: JSON.parse(String(r.rationale)) as Rationale,
+  });
+
+  private toMarketTrade = (r: Row): Trade => ({
+    id: String(r.id),
+    offerId: String(r.offer_id),
+    bidId: String(r.bid_id),
+    seller: String(r.seller) as ParticipantId,
+    buyer: String(r.buyer) as ParticipantId,
+    listing: {
+      sku: String(r.sku),
+      title: String(r.title),
+      category: String(r.category),
+      unit: String(r.unit),
+    },
+    quantity: num(r.quantity),
+    unitPrice: toMinor(r.unit_price, 'market_trades.unit_price'),
+    grossAmount: toMinor(r.gross_amount, 'market_trades.gross_amount'),
+    feeAmount: toMinor(r.fee_amount, 'market_trades.fee_amount'),
+    status: String(r.status) as Trade['status'],
+    authorisationSerial: r.authorisation_serial === null || r.authorisation_serial === undefined
+      ? null
+      : String(r.authorisation_serial),
+    proposedAt: num(r.proposed_at),
+    settledAt: r.settled_at === null || r.settled_at === undefined ? null : num(r.settled_at),
+  });
+
+  private toPosting = (r: Row): Posting => ({
+    id: String(r.id),
+    kind: String(r.kind) as PostingKind,
+    participant: String(r.participant) as ParticipantId,
+    account: String(r.account),
+    amount: toMinor(r.amount, 'market_postings.amount'),
+    memo: String(r.memo),
+    at: num(r.occurred_at),
+    provenance: {
+      tradeId: String(r.trade_id),
+      offerId: String(r.offer_id),
+      bidId: String(r.bid_id),
+      settlementDigest: String(r.settlement_digest),
+      authorisationSerial: String(r.authorisation_serial),
+      rationaleDigest: String(r.rationale_digest),
+      counterparty: String(r.counterparty) as ParticipantId,
+    },
+    previousDigest: String(r.previous_digest),
+    digest: String(r.digest),
+  });
+
+  private toMandate = (r: Row): Mandate => ({
+    id: String(r.id),
+    participant: String(r.participant) as ParticipantId,
+    agentId: String(r.agent_id),
+    grantedBy: { id: String(r.granted_by_id), name: String(r.granted_by_name) },
+    maxPerTrade: toMinor(r.max_per_trade, 'market_mandates.max_per_trade'),
+    maxPerDay: toMinor(r.max_per_day, 'market_mandates.max_per_day'),
+    skus: JSON.parse(String(r.skus)) as string[],
+    counterparties: JSON.parse(String(r.counterparties)) as ParticipantId[],
+    sides: JSON.parse(String(r.sides)) as ('buy' | 'sell')[],
+    grantedAt: num(r.granted_at),
+    expiresAt: num(r.expires_at),
+    revokedAt: r.revoked_at === null || r.revoked_at === undefined ? null : num(r.revoked_at),
+    signature: String(r.signature),
+  });
+
+  /** A participant's latest posting digest, or GENESIS if they have never posted. */
+  private async postingHead(tenantId: TenantId, participant: ParticipantId): Promise<string> {
+    const row = await this.one<{ digest: string }>(
+      'SELECT digest FROM market_postings WHERE tenant_id = ? AND participant = ? ORDER BY seq DESC LIMIT 1',
+      [tenantId, participant],
+    );
+    return row ? String(row.digest) : GENESIS;
+  }
+
+  /**
+   * Insert postings WITHOUT taking a transaction, numbering them from the
+   * tenant's current high-water mark.
+   *
+   * Private and it stays private, for the same reason `appendAuditLocked` is:
+   * two callers reading `MAX(seq)` outside a lock would both compute the same
+   * next value, and the loser of the primary key collision takes a settlement
+   * down with it. Every caller here is already inside `transaction()`.
+   */
+  private async insertPostingsLocked(tenantId: TenantId, postings: Posting[]): Promise<void> {
+    if (postings.length === 0) return;
+
+    const high = await this.one<{ seq: number | string | null }>(
+      'SELECT MAX(seq) AS seq FROM market_postings WHERE tenant_id = ?',
+      [tenantId],
+    );
+    let seq = num(high?.seq);
+
+    for (const p of postings) {
+      seq += 1;
+      await this.exec(
+        `INSERT INTO market_postings
+           (tenant_id, seq, id, kind, participant, account, amount, memo, occurred_at,
+            trade_id, offer_id, bid_id, settlement_digest, authorisation_serial,
+            rationale_digest, counterparty, previous_digest, digest)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          tenantId, seq, p.id, p.kind, p.participant, p.account,
+          minorParam(p.amount, `posting ${p.id}.amount`), p.memo, p.at,
+          p.provenance.tradeId, p.provenance.offerId, p.provenance.bidId,
+          p.provenance.settlementDigest, p.provenance.authorisationSerial,
+          p.provenance.rationaleDigest, p.provenance.counterparty,
+          p.previousDigest, p.digest,
+        ],
+      );
+    }
+  }
+
   market = {
     inventory: {
       get: async (tenantId: TenantId, participant: ParticipantId, sku: string): Promise<InventoryPosition | null> => {
@@ -1150,7 +1380,417 @@ export abstract class SqlStore implements Store {
           createdAt: num(r.created_at),
         })),
     },
+
+    // ------------------------------------------------------------- offers
+    offers: {
+      get: async (tenantId: TenantId, id: string): Promise<Offer | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.OFFER_COLUMNS} FROM market_offers WHERE tenant_id = ? AND id = ?`,
+          [tenantId, id],
+        );
+        return row ? this.toOffer(row) : null;
+      },
+
+      put: async (tenantId: TenantId, offer: Offer): Promise<void> => {
+        await this.exec(
+          `INSERT INTO market_offers
+             (tenant_id, id, seller, sku, title, category, unit, unit_price,
+              quantity_available, minimum_quantity, status, posted_at, expires_at, rationale)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (tenant_id, id) DO UPDATE SET
+             seller = excluded.seller, sku = excluded.sku, title = excluded.title,
+             category = excluded.category, unit = excluded.unit,
+             unit_price = excluded.unit_price,
+             quantity_available = excluded.quantity_available,
+             minimum_quantity = excluded.minimum_quantity,
+             status = excluded.status, posted_at = excluded.posted_at,
+             expires_at = excluded.expires_at, rationale = excluded.rationale`,
+          [
+            tenantId, offer.id, offer.seller, offer.listing.sku, offer.listing.title,
+            offer.listing.category, offer.listing.unit,
+            minorParam(offer.unitPrice, `offer ${offer.id}.unitPrice`),
+            SqlStore.requireCount(offer.quantityAvailable, `offer ${offer.id}.quantityAvailable`),
+            SqlStore.requireCount(offer.minimumQuantity, `offer ${offer.id}.minimumQuantity`),
+            offer.status, offer.postedAt, offer.expiresAt,
+            JSON.stringify(offer.rationale),
+          ],
+        );
+      },
+
+      listFor: async (tenantId: TenantId, seller: ParticipantId, limit = 200): Promise<Offer[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.OFFER_COLUMNS} FROM market_offers
+              WHERE tenant_id = ? AND seller = ?
+              ORDER BY posted_at DESC, id DESC LIMIT ?`,
+            [tenantId, seller, limit],
+          )
+        ).map(this.toOffer),
+
+      listOpen: async (tenantId: TenantId, sku?: string, limit = 200): Promise<Offer[]> =>
+        (
+          await this.query(
+            sku === undefined
+              ? `SELECT ${SqlStore.OFFER_COLUMNS} FROM market_offers
+                  WHERE tenant_id = ? AND status IN ('open','partially_taken')
+                  ORDER BY posted_at DESC, id DESC LIMIT ?`
+              : `SELECT ${SqlStore.OFFER_COLUMNS} FROM market_offers
+                  WHERE tenant_id = ? AND sku = ? AND status IN ('open','partially_taken')
+                  ORDER BY posted_at DESC, id DESC LIMIT ?`,
+            sku === undefined ? [tenantId, limit] : [tenantId, sku, limit],
+          )
+        ).map(this.toOffer),
+
+      /**
+       * THE COMPARE-AND-SWAP. One statement, and the row count is the verdict.
+       *
+       * `quantity_available = ?` is the whole control: it says "reduce from 40
+       * to 15 only if it is STILL 40". Drop that predicate and two buyers
+       * accepting the same offer in the same millisecond both succeed, and the
+       * seller discovers they owe capacity they do not have. Replace the row
+       * count with a boolean and the caller can no longer tell "I won" from
+       * "something changed", which is the same bug wearing a nicer type.
+       *
+       * The second predicate — `quantity_available >= ?` — is not redundant
+       * with the CHECK constraint. It turns an impossible oversell into a lost
+       * race (0 rows, re-read and decide again) rather than a thrown
+       * constraint violation the caller has to unpick. The CHECK stays as the
+       * backstop for any path that is not this one.
+       */
+      reserveQuantity: async (
+        tenantId: TenantId,
+        offerId: string,
+        expected: number,
+        quantity: number,
+      ): Promise<number> => {
+        SqlStore.requireCount(expected, 'reserveQuantity.expected');
+        if (!Number.isInteger(quantity) || quantity <= 0) {
+          throw new Error(`reserveQuantity.quantity must be a positive integer, got ${quantity}.`);
+        }
+        return this.execCount(
+          `UPDATE market_offers
+              SET quantity_available = quantity_available - ?
+            WHERE tenant_id = ? AND id = ?
+              AND quantity_available = ?
+              AND quantity_available >= ?`,
+          [quantity, tenantId, offerId, expected, quantity],
+        );
+      },
+
+      /** Giving units back can never oversell, so it needs no precondition. */
+      releaseQuantity: async (tenantId: TenantId, offerId: string, quantity: number): Promise<number> => {
+        SqlStore.requireCount(quantity, 'releaseQuantity.quantity');
+        return this.execCount(
+          `UPDATE market_offers SET quantity_available = quantity_available + ?
+            WHERE tenant_id = ? AND id = ?`,
+          [quantity, tenantId, offerId],
+        );
+      },
+
+      setStatus: async (
+        tenantId: TenantId,
+        offerId: string,
+        expected: OfferStatus,
+        next: OfferStatus,
+      ): Promise<number> =>
+        this.execCount(
+          'UPDATE market_offers SET status = ? WHERE tenant_id = ? AND id = ? AND status = ?',
+          [next, tenantId, offerId, expected],
+        ),
+    },
+
+    // --------------------------------------------------------------- bids
+    bids: {
+      get: async (tenantId: TenantId, id: string): Promise<Bid | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.BID_COLUMNS} FROM market_bids WHERE tenant_id = ? AND id = ?`,
+          [tenantId, id],
+        );
+        return row ? this.toBid(row) : null;
+      },
+
+      put: async (tenantId: TenantId, bid: Bid): Promise<void> => {
+        await this.exec(
+          `INSERT INTO market_bids
+             (tenant_id, id, offer_id, buyer, quantity, unit_price, placed_at, expires_at, rationale)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (tenant_id, id) DO UPDATE SET
+             offer_id = excluded.offer_id, buyer = excluded.buyer,
+             quantity = excluded.quantity, unit_price = excluded.unit_price,
+             placed_at = excluded.placed_at, expires_at = excluded.expires_at,
+             rationale = excluded.rationale`,
+          [
+            tenantId, bid.id, bid.offerId, bid.buyer,
+            SqlStore.requireCount(bid.quantity, `bid ${bid.id}.quantity`),
+            minorParam(bid.unitPrice, `bid ${bid.id}.unitPrice`),
+            bid.placedAt, bid.expiresAt, JSON.stringify(bid.rationale),
+          ],
+        );
+      },
+
+      forOffer: async (tenantId: TenantId, offerId: string, limit = 200): Promise<Bid[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.BID_COLUMNS} FROM market_bids
+              WHERE tenant_id = ? AND offer_id = ? ORDER BY placed_at ASC, id ASC LIMIT ?`,
+            [tenantId, offerId, limit],
+          )
+        ).map(this.toBid),
+
+      forBuyer: async (tenantId: TenantId, buyer: ParticipantId, limit = 200): Promise<Bid[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.BID_COLUMNS} FROM market_bids
+              WHERE tenant_id = ? AND buyer = ? ORDER BY placed_at DESC, id DESC LIMIT ?`,
+            [tenantId, buyer, limit],
+          )
+        ).map(this.toBid),
+    },
+
+    // ------------------------------------------------------------- trades
+    trades: {
+      get: async (tenantId: TenantId, id: string): Promise<Trade | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.TRADE_COLUMNS} FROM market_trades WHERE tenant_id = ? AND id = ?`,
+          [tenantId, id],
+        );
+        return row ? this.toMarketTrade(row) : null;
+      },
+
+      put: async (tenantId: TenantId, trade: Trade): Promise<void> => {
+        await this.exec(
+          `INSERT INTO market_trades
+             (tenant_id, id, offer_id, bid_id, seller, buyer, sku, title, category, unit,
+              quantity, unit_price, gross_amount, fee_amount, status,
+              authorisation_serial, proposed_at, settled_at, settlement_digest)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+           ON CONFLICT (tenant_id, id) DO UPDATE SET
+             offer_id = excluded.offer_id, bid_id = excluded.bid_id,
+             seller = excluded.seller, buyer = excluded.buyer,
+             sku = excluded.sku, title = excluded.title, category = excluded.category,
+             unit = excluded.unit, quantity = excluded.quantity,
+             unit_price = excluded.unit_price, gross_amount = excluded.gross_amount,
+             fee_amount = excluded.fee_amount, status = excluded.status,
+             authorisation_serial = excluded.authorisation_serial,
+             proposed_at = excluded.proposed_at, settled_at = excluded.settled_at`,
+          [
+            tenantId, trade.id, trade.offerId, trade.bidId, trade.seller, trade.buyer,
+            trade.listing.sku, trade.listing.title, trade.listing.category, trade.listing.unit,
+            SqlStore.requireCount(trade.quantity, `trade ${trade.id}.quantity`),
+            minorParam(trade.unitPrice, `trade ${trade.id}.unitPrice`),
+            minorParam(trade.grossAmount, `trade ${trade.id}.grossAmount`),
+            minorParam(trade.feeAmount, `trade ${trade.id}.feeAmount`),
+            trade.status, trade.authorisationSerial, trade.proposedAt, trade.settledAt,
+          ],
+        );
+      },
+
+      forParticipant: async (
+        tenantId: TenantId,
+        participant: ParticipantId,
+        limit = 200,
+      ): Promise<Trade[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.TRADE_COLUMNS} FROM market_trades
+              WHERE tenant_id = ? AND (seller = ? OR buyer = ?)
+              ORDER BY proposed_at DESC, id DESC LIMIT ?`,
+            [tenantId, participant, participant, limit],
+          )
+        ).map(this.toMarketTrade),
+
+      /**
+       * Compare-and-swap on status. A trade settles EXACTLY once.
+       *
+       * Two callers reaching `settleTrade` at the same moment both compute a
+       * valid settlement record — the arithmetic is pure and deterministic, so
+       * of course they do. Only one of them may write it, and this row count
+       * is how each learns which one it is. A boolean return, or a SELECT that
+       * checks the status before an unconditional UPDATE, puts two sets of
+       * legs in the ledger for one trade.
+       */
+      markSettled: async (
+        tenantId: TenantId,
+        id: string,
+        expected: Trade['status'],
+        at: number,
+      ): Promise<number> =>
+        this.execCount(
+          `UPDATE market_trades SET status = 'settled', settled_at = ?
+            WHERE tenant_id = ? AND id = ? AND status = ?`,
+          [at, tenantId, id, expected],
+        ),
+
+      /**
+       * Both parties' legs and both parties' audit entries, atomically.
+       *
+       * The chain heads are read INSIDE the transaction and handed to
+       * `makePostings`, so the per-participant provenance chain cannot be
+       * built on a head that another settlement has already moved.
+       *
+       * Everything after that is one unit: the trade's settlement digest, one
+       * posting per leg, and the audit entries. A settlement that landed its
+       * seller's legs and not its buyer's is not a partial settlement, it is a
+       * ledger that does not balance — and an audit entry for a settlement
+       * that rolled back is a record of something that never happened.
+       */
+      commitSettlement: async (
+        tenantId: TenantId,
+        record: SettlementRecord,
+        trade: Trade,
+        makePostings: (heads: ChainHeads) => Posting[],
+        entries: NewAuditEntry[],
+      ): Promise<void> =>
+        this.transaction(async () => {
+          const cached = new Map<string, string>();
+          for (const participant of [trade.seller, trade.buyer]) {
+            cached.set(participant, await this.postingHead(tenantId, participant));
+          }
+          const heads: ChainHeads = { get: (p) => cached.get(p) ?? GENESIS };
+
+          const postings = makePostings(heads);
+
+          const marked = await this.execCount(
+            `UPDATE market_trades SET settlement_digest = ?, settled_at = ?
+              WHERE tenant_id = ? AND id = ?`,
+            [record.digest, record.at, tenantId, trade.id],
+          );
+          if (marked !== 1) {
+            throw new Error(
+              `No market_trades row for ${trade.id}. A settlement cannot be committed against a ` +
+                'trade that was never persisted.',
+            );
+          }
+
+          await this.insertPostingsLocked(tenantId, postings);
+          for (const entry of entries) await this.appendAuditLocked(tenantId, entry);
+        }),
+    },
+
+    // ----------------------------------------------------------- postings
+    postings: {
+      /** Append-only, and numbered under the same lock the settlement path uses. */
+      append: async (tenantId: TenantId, postings: Posting[]): Promise<void> => {
+        if (postings.length === 0) return;
+        await this.transaction(() => this.insertPostingsLocked(tenantId, postings));
+      },
+
+      /**
+       * Ordered by `seq`, which is the order they were written.
+       *
+       * `reconcile` walks a participant's postings comparing each
+       * `previousDigest` against the one before it. Returned in any other
+       * order, an intact chain reports as broken — so the ordering is part of
+       * the contract, not a convenience.
+       */
+      forTrade: async (tenantId: TenantId, tradeId: string): Promise<Posting[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.POSTING_COLUMNS} FROM market_postings
+              WHERE tenant_id = ? AND trade_id = ? ORDER BY seq ASC`,
+            [tenantId, tradeId],
+          )
+        ).map(this.toPosting),
+
+      forParticipant: async (
+        tenantId: TenantId,
+        participant: ParticipantId,
+        limit = 500,
+      ): Promise<Posting[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.POSTING_COLUMNS} FROM market_postings
+              WHERE tenant_id = ? AND participant = ? ORDER BY seq ASC LIMIT ?`,
+            [tenantId, participant, limit],
+          )
+        ).map(this.toPosting),
+
+      headFor: async (tenantId: TenantId, participant: ParticipantId): Promise<string> =>
+        this.postingHead(tenantId, participant),
+    },
+
+    // ----------------------------------------------------------- mandates
+    mandates: {
+      get: async (tenantId: TenantId, id: string): Promise<Mandate | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.MANDATE_COLUMNS} FROM market_mandates WHERE tenant_id = ? AND id = ?`,
+          [tenantId, id],
+        );
+        return row ? this.toMandate(row) : null;
+      },
+
+      put: async (tenantId: TenantId, mandate: Mandate): Promise<void> => {
+        await this.exec(
+          `INSERT INTO market_mandates
+             (tenant_id, id, participant, agent_id, granted_by_id, granted_by_name,
+              max_per_trade, max_per_day, skus, counterparties, sides,
+              granted_at, expires_at, revoked_at, signature)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (tenant_id, id) DO UPDATE SET
+             participant = excluded.participant, agent_id = excluded.agent_id,
+             granted_by_id = excluded.granted_by_id, granted_by_name = excluded.granted_by_name,
+             max_per_trade = excluded.max_per_trade, max_per_day = excluded.max_per_day,
+             skus = excluded.skus, counterparties = excluded.counterparties,
+             sides = excluded.sides, granted_at = excluded.granted_at,
+             expires_at = excluded.expires_at, revoked_at = excluded.revoked_at,
+             signature = excluded.signature`,
+          [
+            tenantId, mandate.id, mandate.participant, mandate.agentId,
+            mandate.grantedBy.id, mandate.grantedBy.name,
+            minorParam(mandate.maxPerTrade, `mandate ${mandate.id}.maxPerTrade`),
+            minorParam(mandate.maxPerDay, `mandate ${mandate.id}.maxPerDay`),
+            JSON.stringify(mandate.skus), JSON.stringify(mandate.counterparties),
+            JSON.stringify(mandate.sides),
+            mandate.grantedAt, mandate.expiresAt, mandate.revokedAt, mandate.signature,
+          ],
+        );
+      },
+
+      /** The newest unrevoked mandate. Expiry is `checkMandate`'s call, not the query's. */
+      forAgent: async (
+        tenantId: TenantId,
+        participant: ParticipantId,
+        agentId: string,
+      ): Promise<Mandate | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.MANDATE_COLUMNS} FROM market_mandates
+            WHERE tenant_id = ? AND participant = ? AND agent_id = ? AND revoked_at IS NULL
+            ORDER BY granted_at DESC, id DESC LIMIT 1`,
+          [tenantId, participant, agentId],
+        );
+        return row ? this.toMandate(row) : null;
+      },
+
+      listFor: async (tenantId: TenantId, participant: ParticipantId): Promise<Mandate[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.MANDATE_COLUMNS} FROM market_mandates
+              WHERE tenant_id = ? AND participant = ? ORDER BY granted_at DESC, id DESC`,
+            [tenantId, participant],
+          )
+        ).map(this.toMandate),
+
+      /** Immediate and one-way, exactly like an external key. */
+      revoke: async (tenantId: TenantId, id: string, at: number): Promise<number> =>
+        this.execCount(
+          'UPDATE market_mandates SET revoked_at = ? WHERE tenant_id = ? AND id = ? AND revoked_at IS NULL',
+          [at, tenantId, id],
+        ),
+    },
   };
+
+  /**
+   * Quantities are COUNTS, not money — but they are still integers, and a
+   * float arriving here would be rounded by the driver's affinity rules
+   * rather than refused. Article III §3.1's reasoning applies: a value that
+   * has already been through a float is not made correct by storing it.
+   */
+  private static requireCount(value: number, field: string): number {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`${field} must be a non-negative integer, got ${value}.`);
+    }
+    return value;
+  }
 
   // -------------------------------------------------------- external keys
   private toExternalKey = (r: Row): ExternalKeyRecord => ({
@@ -1191,5 +1831,47 @@ export abstract class SqlStore implements Store {
     /** Revocation is immediate and one-way. Returns rows changed. */
     revoke: async (keyId: string, at: number): Promise<number> =>
       this.execCount('UPDATE external_keys SET revoked_at = ? WHERE key_id = ? AND revoked_at IS NULL', [at, keyId]),
+  };
+
+  // -------------------------------------------------------------- waitlist
+  /**
+   * Marketing leads. No tenant, by construction — see `Store.waitlist`.
+   *
+   * This is the one write a stranger can cause, so it is the one write with
+   * the least room for cleverness: a single statement, one unique index doing
+   * the deduplication, and the driver's row count as the only source of truth
+   * for whether anything happened.
+   */
+  waitlist = {
+    add: async (entry: WaitlistEntry): Promise<{ created: boolean }> => {
+      /*
+       * WHY THE ROW COUNT AND NOT A PRIOR SELECT
+       * ----------------------------------------
+       * `SELECT ... then INSERT` is a race. Two submissions of the same
+       * address in the same instant both see no row, both insert, and the
+       * second either duplicates the lead or blows up on the UNIQUE index at
+       * a point where the route has already decided to return success. Here
+       * the database resolves it: at most one INSERT wins, the loser is
+       * silently ignored, and `changes`/`rowCount` says which one this was.
+       *
+       * DO NOTHING rather than DO UPDATE, deliberately. A repeat submission
+       * must not rewrite `source` or `created_at`: the row records where and
+       * when the lead FIRST arrived, which is the only thing attribution can
+       * honestly claim. Letting a later visit overwrite it would quietly
+       * re-credit the lead to whichever campaign the person happened to click
+       * last.
+       *
+       * Identical SQL on both backends: SQLite has supported upsert syntax
+       * since 3.24 and reports 0 changes for the ignored insert, and Postgres
+       * reports rowCount 0 for the same case.
+       */
+      const changed = await this.execCount(
+        `INSERT INTO waitlist (id, email, email_hash, source, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (email_hash) DO NOTHING`,
+        [entry.id, entry.email, entry.emailHash, entry.source, entry.createdAt],
+      );
+      return { created: changed > 0 };
+    },
   };
 }

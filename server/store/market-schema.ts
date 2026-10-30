@@ -1,5 +1,6 @@
 /**
- * Schema for the market layer: inventory, corrections and external keys.
+ * Schema for the market layer: offers, bids, trades, postings, mandates,
+ * inventory, corrections and external keys.
  *
  * WHY THIS IS ITS OWN FILE
  * ------------------------
@@ -38,7 +39,18 @@ const types = (dialect: Dialect) => ({
   text: 'TEXT',
 });
 
-export const MARKET_TABLES = ['market_inventory', 'market_listings', 'market_corrections', 'external_keys', 'waitlist'] as const;
+export const MARKET_TABLES = [
+  'market_inventory',
+  'market_listings',
+  'market_offers',
+  'market_bids',
+  'market_trades',
+  'market_postings',
+  'market_mandates',
+  'market_corrections',
+  'external_keys',
+  'waitlist',
+] as const;
 
 export function marketDdl(dialect: Dialect): string[] {
   const t = types(dialect);
@@ -77,6 +89,155 @@ export function marketDdl(dialect: Dialect): string[] {
        first_at    ${t.big}  NOT NULL,
        last_at     ${t.big}  NOT NULL,
        PRIMARY KEY (tenant_id, participant, sku)
+     )`,
+
+    /*
+     * THE TRADE LAYER'S OWN TABLES.
+     *
+     * `server/market` was a complete library with nowhere to land: the engine
+     * took a `MarketPort` that nothing implemented. These five tables are that
+     * port's backing store.
+     *
+     * MONEY IS AN EXACT INTEGER COLUMN, EVERY TIME
+     * --------------------------------------------
+     * `unit_price`, `gross_amount`, `fee_amount`, `amount`, `max_per_trade`
+     * and `max_per_day` are BIGINT (INTEGER on SQLite, which is already
+     * 64-bit). Never DOUBLE PRECISION, never REAL, never NUMERIC-with-a-scale.
+     * The whole system models money as `Minor` — integer minor units — and the
+     * legacy `trades` table a few lines up the stack in postgres.ts is the
+     * counter-example: DOUBLE PRECISION money, unrelated to this layer, and
+     * deliberately not reused.
+     *
+     * A BIGINT comes back from node-postgres as a STRING, and from
+     * better-sqlite3 as a number that THROWS above 2^53. Both are handled the
+     * same way on the read path: the column is cast to text in the SELECT and
+     * parsed with `BigInt(...)`. No monetary value ever passes through a JS
+     * number.
+     *
+     * CONSTRAINTS DOING REAL WORK
+     * ---------------------------
+     *   market_offers CHECK (quantity_available >= 0)
+     *     The reservation is a compare-and-swap in the WHERE clause, which is
+     *     the control. This is the second line: if any future path subtracts
+     *     more than is there, it fails the write instead of overselling.
+     *
+     *   market_postings PRIMARY KEY (tenant_id, seq) + UNIQUE (tenant_id, id)
+     *     `seq` orders a participant's postings so the per-participant hash
+     *     chain in provenance.ts can be walked back in the order it was
+     *     written. Reading postings in an arbitrary order would report an
+     *     intact chain as broken.
+     */
+    `CREATE TABLE IF NOT EXISTS market_offers (
+       tenant_id          ${t.text} NOT NULL,
+       id                 ${t.text} NOT NULL,
+       seller             ${t.text} NOT NULL,
+       sku                ${t.text} NOT NULL,
+       title              ${t.text} NOT NULL,
+       category           ${t.text} NOT NULL,
+       unit               ${t.text} NOT NULL,
+       unit_price         ${t.big}  NOT NULL,
+       quantity_available ${t.int}  NOT NULL,
+       minimum_quantity   ${t.int}  NOT NULL,
+       status             ${t.text} NOT NULL,
+       posted_at          ${t.big}  NOT NULL,
+       expires_at         ${t.big},
+       rationale          ${t.text} NOT NULL,
+       PRIMARY KEY (tenant_id, id),
+       CHECK (quantity_available >= 0 AND minimum_quantity >= 0 AND unit_price > 0)
+     )`,
+
+    `CREATE TABLE IF NOT EXISTS market_bids (
+       tenant_id  ${t.text} NOT NULL,
+       id         ${t.text} NOT NULL,
+       offer_id   ${t.text} NOT NULL,
+       buyer      ${t.text} NOT NULL,
+       quantity   ${t.int}  NOT NULL,
+       unit_price ${t.big}  NOT NULL,
+       placed_at  ${t.big}  NOT NULL,
+       expires_at ${t.big}  NOT NULL,
+       rationale  ${t.text} NOT NULL,
+       PRIMARY KEY (tenant_id, id),
+       CHECK (quantity > 0 AND unit_price > 0)
+     )`,
+
+    `CREATE TABLE IF NOT EXISTS market_trades (
+       tenant_id            ${t.text} NOT NULL,
+       id                   ${t.text} NOT NULL,
+       offer_id             ${t.text} NOT NULL,
+       bid_id               ${t.text} NOT NULL,
+       seller               ${t.text} NOT NULL,
+       buyer                ${t.text} NOT NULL,
+       sku                  ${t.text} NOT NULL,
+       title                ${t.text} NOT NULL,
+       category             ${t.text} NOT NULL,
+       unit                 ${t.text} NOT NULL,
+       quantity             ${t.int}  NOT NULL,
+       unit_price           ${t.big}  NOT NULL,
+       gross_amount         ${t.big}  NOT NULL,
+       fee_amount           ${t.big}  NOT NULL,
+       status               ${t.text} NOT NULL,
+       authorisation_serial ${t.text},
+       proposed_at          ${t.big}  NOT NULL,
+       settled_at           ${t.big},
+       settlement_digest    ${t.text},
+       PRIMARY KEY (tenant_id, id),
+       CHECK (quantity > 0 AND fee_amount >= 0)
+     )`,
+
+    `CREATE TABLE IF NOT EXISTS market_postings (
+       tenant_id            ${t.text} NOT NULL,
+       seq                  ${t.big}  NOT NULL,
+       id                   ${t.text} NOT NULL,
+       kind                 ${t.text} NOT NULL,
+       participant          ${t.text} NOT NULL,
+       account              ${t.text} NOT NULL,
+       amount               ${t.big}  NOT NULL,
+       memo                 ${t.text} NOT NULL,
+       -- Not "at": AT is a keyword in Postgres (AT TIME ZONE) and a column
+       -- name that needs quoting in one dialect and not the other is how a
+       -- dialect-neutral query string stops being one.
+       occurred_at          ${t.big}  NOT NULL,
+       trade_id             ${t.text} NOT NULL,
+       offer_id             ${t.text} NOT NULL,
+       bid_id               ${t.text} NOT NULL,
+       settlement_digest    ${t.text} NOT NULL,
+       authorisation_serial ${t.text} NOT NULL,
+       rationale_digest     ${t.text} NOT NULL,
+       counterparty         ${t.text} NOT NULL,
+       previous_digest      ${t.text} NOT NULL,
+       digest               ${t.text} NOT NULL,
+       PRIMARY KEY (tenant_id, seq),
+       UNIQUE (tenant_id, id)
+     )`,
+
+    /*
+     * A mandate is the principal's signed, bounded delegation. The signature is
+     * stored verbatim because `verifyMandate` re-derives the canonical bytes
+     * from the columns: if any of them is altered in the database, the mandate
+     * stops verifying rather than quietly authorising more than it was granted.
+     *
+     * No UNIQUE on (participant, agent_id): "one agent, one mandate" is true of
+     * LIVE mandates, and a revoked mandate must stay on the record next to the
+     * one that replaced it. `forAgent` picks the newest unrevoked one.
+     */
+    `CREATE TABLE IF NOT EXISTS market_mandates (
+       tenant_id       ${t.text} NOT NULL,
+       id              ${t.text} NOT NULL,
+       participant     ${t.text} NOT NULL,
+       agent_id        ${t.text} NOT NULL,
+       granted_by_id   ${t.text} NOT NULL,
+       granted_by_name ${t.text} NOT NULL,
+       max_per_trade   ${t.big}  NOT NULL,
+       max_per_day     ${t.big}  NOT NULL,
+       skus            ${t.text} NOT NULL,
+       counterparties  ${t.text} NOT NULL,
+       sides           ${t.text} NOT NULL,
+       granted_at      ${t.big}  NOT NULL,
+       expires_at      ${t.big}  NOT NULL,
+       revoked_at      ${t.big},
+       signature       ${t.text} NOT NULL,
+       PRIMARY KEY (tenant_id, id),
+       CHECK (max_per_trade >= 0 AND max_per_day >= 0)
      )`,
 
     `CREATE TABLE IF NOT EXISTS market_corrections (
@@ -132,6 +293,21 @@ export function marketDdl(dialect: Dialect): string[] {
      )`,
 
     `CREATE INDEX IF NOT EXISTS idx_market_corrections_trade ON market_corrections (tenant_id, trade_id)`,
+    // The read paths the trade layer actually has, and no speculative others.
+    // Browsing the book is by seller or by SKU, always filtered to what is
+    // still takeable.
+    `CREATE INDEX IF NOT EXISTS idx_market_offers_seller ON market_offers (tenant_id, seller, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_offers_sku ON market_offers (tenant_id, sku, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_bids_offer ON market_bids (tenant_id, offer_id, placed_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_bids_buyer ON market_bids (tenant_id, buyer, placed_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_trades_offer ON market_trades (tenant_id, offer_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_trades_seller ON market_trades (tenant_id, seller, proposed_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_trades_buyer ON market_trades (tenant_id, buyer, proposed_at)`,
+    // `reconcile` reads every posting of one trade; the chain head read is the
+    // newest posting of one participant. Those are the two shapes.
+    `CREATE INDEX IF NOT EXISTS idx_market_postings_trade ON market_postings (tenant_id, trade_id, seq)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_postings_participant ON market_postings (tenant_id, participant, seq)`,
+    `CREATE INDEX IF NOT EXISTS idx_market_mandates_agent ON market_mandates (tenant_id, participant, agent_id)`,
     `CREATE INDEX IF NOT EXISTS idx_waitlist_created ON waitlist (created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_external_keys_tenant ON external_keys (tenant_id)`,
   ];
@@ -191,6 +367,14 @@ export const RLS_TABLES = [
   'market_inventory',
   'market_listings',
   'market_corrections',
+  // The trade layer. Every one of these carries a tenant_id, and every one of
+  // them holds something a competitor would like to read: who is selling what,
+  // at what price, to whom, and what their books say about it.
+  'market_offers',
+  'market_bids',
+  'market_trades',
+  'market_postings',
+  'market_mandates',
   /*
    * waitlist is DELIBERATELY ABSENT, and for a different reason than
    * external_keys: its rows belong to no tenant at all. A waitlist signup

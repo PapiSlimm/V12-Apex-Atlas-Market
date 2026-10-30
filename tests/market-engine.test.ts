@@ -32,16 +32,26 @@ const GOOD_RATIONALE: Rationale = {
 
 interface FakeState {
   offer: Offer;
+  /** Offers the engine made durable through `saveOffer`. */
+  offers: Map<string, Offer>;
+  /** Bids the engine made durable through `saveBid`. */
+  bids: Map<string, Bid>;
   trades: Map<string, Trade>;
   estate: EstateState;
   limits: Map<string, ParticipantLimits>;
   auth: AuthorisationFacts;
   unitCost: bigint;
+  /** Entries written through the loose `port.audit()` path — NOT in a transaction. */
   audits: { event: string; participant: string; outcome: string }[];
+  /** Entries written inside `commitSettlement`'s transaction, atomic with the legs. */
+  txAudits: { event: string; participant: string; outcome: string }[];
   commits: SettlementRecord[];
   reserveWins: boolean;
   settleClaimWins: boolean;
   saveTradeThrows: boolean;
+  /** Model the offer write failing AFTER the inventory reservation landed. */
+  saveOfferThrows: boolean;
+  saveBidThrows: boolean;
   released: number;
   clock: number;
   /** The seller's declared ability to deliver. Null means no record at all. */
@@ -51,6 +61,14 @@ interface FakeState {
   /** Force the inventory compare-and-swap to lose, to model a concurrent agent. */
   inventorySaveWins: boolean;
   listingsRecorded: { sku: string; at: number }[];
+  /**
+   * The order durable writes actually happened in.
+   *
+   * Ordering is the one thing a fake can test better than a database can:
+   * what matters about `saveOffer` is not that it was called but WHEN,
+   * relative to the reservation that it makes accountable.
+   */
+  writes: string[];
 }
 
 function makeFake(over: Partial<FakeState> = {}) {
@@ -68,6 +86,8 @@ function makeFake(over: Partial<FakeState> = {}) {
       quantityAvailable: 200, minimumQuantity: 10,
       status: 'open', postedAt: 0, expiresAt: null, rationale: GOOD_RATIONALE,
     },
+    offers: new Map(),
+    bids: new Map(),
     trades: new Map(),
     estate: {
       halted: false,
@@ -81,8 +101,9 @@ function makeFake(over: Partial<FakeState> = {}) {
       requestedBy: 'buying-agent', authorisedBy: 'comptroller',
     },
     unitCost: fromDecimalString('5.00'),
-    audits: [], commits: [],
+    audits: [], txAudits: [], commits: [],
     reserveWins: true, settleClaimWins: true, saveTradeThrows: false,
+    saveOfferThrows: false, saveBidThrows: false,
     released: 0, clock: 1_000,
     // A seller who has declared 200 units and listed before. The default is a
     // compliant seller, so a test that fails here is a real refusal, not a
@@ -96,12 +117,23 @@ function makeFake(over: Partial<FakeState> = {}) {
     priorListings: 1,
     inventorySaveWins: true,
     listingsRecorded: [],
+    writes: [],
     ...over,
   };
 
   let counter = 0;
   const port: MarketPort = {
     getOffer: async (id) => (id === state.offer.id ? state.offer : null),
+    saveOffer: async (o) => {
+      if (state.saveOfferThrows) throw new Error('offer write failed');
+      state.writes.push('saveOffer');
+      state.offers.set(o.id, o);
+    },
+    saveBid: async (b) => {
+      if (state.saveBidThrows) throw new Error('bid write failed');
+      state.writes.push('saveBid');
+      state.bids.set(b.id, b);
+    },
     reserveQuantity: async (_id, expected, quantity) => {
       if (!state.reserveWins) return 0;
       if (state.offer.quantityAvailable !== expected) return 0;
@@ -114,6 +146,7 @@ function makeFake(over: Partial<FakeState> = {}) {
     },
     saveTrade: async (t) => {
       if (state.saveTradeThrows) throw new Error('write failed');
+      state.writes.push('saveTrade');
       state.trades.set(t.id, t);
     },
     getTrade: async (id) => state.trades.get(id) ?? null,
@@ -123,7 +156,21 @@ function makeFake(over: Partial<FakeState> = {}) {
       state.trades.set(id, { ...t, status: 'settled', settledAt: at });
       return 1;
     },
-    commitSettlement: async (record) => void state.commits.push(record),
+    /**
+     * The fake honours the contract on `MarketPort.commitSettlement`: both
+     * parties' legs AND both parties' audit entries, in one transaction.
+     *
+     * It used to just push the record, which let the engine look correct
+     * while writing the two settlement entries itself, outside any
+     * transaction. Modelling the real obligation here is what makes the test
+     * below test the guarantee rather than the implementation that broke it.
+     */
+    commitSettlement: async (record, trade) => {
+      state.commits.push(record);
+      for (const participant of [trade.buyer, trade.seller]) {
+        state.txAudits.push({ event: 'market.settlement.committed', participant, outcome: 'allowed' });
+      }
+    },
     estate: async () => state.estate,
     limitsFor: async (p) => state.limits.get(p)!,
     authorisationFor: async () => state.auth,
@@ -133,6 +180,7 @@ function makeFake(over: Partial<FakeState> = {}) {
     saveInventory: async (position, expectedUpdatedAt) => {
       if (!state.inventorySaveWins) return 0;
       if (!state.inventory || state.inventory.updatedAt !== expectedUpdatedAt) return 0;
+      state.writes.push(position.committed > state.inventory.committed ? 'reserveInventory' : 'releaseInventory');
       state.inventory = position;
       return 1;
     },
@@ -184,9 +232,35 @@ test('settlement is recorded for both parties, not just the buyer', async () => 
   await engine.authorise(accepted.value.id);
   await engine.settleTrade(accepted.value.id);
 
-  const committed = state.audits.filter((a) => a.event === 'market.settlement.committed');
+  const committed = state.txAudits.filter((a) => a.event === 'market.settlement.committed');
   assert.equal(committed.length, 2);
   assert.deepEqual(new Set(committed.map((a) => a.participant)), new Set([SELLER, BUYER]));
+});
+
+test('a settlement is recorded exactly twice, and never outside the transaction', async () => {
+  // The two entries above come from `commitSettlement`, which can make them
+  // atomic with the legs. An entry the engine emits through the loose
+  // `audit()` path after the transaction returns is, by construction, NOT
+  // covered by it — so it can outlive a rollback of the settlement it claims
+  // happened. A chained, hash-linked log is only worth the things it cannot
+  // say falsely, and "this trade settled" is the one that matters most.
+  //
+  // The engine used to emit both entries in both places: four for one
+  // settlement, two of them unprotected. This asserts the loose path stays
+  // empty of them.
+  const { state, engine } = makeFake();
+  const accepted = await engine.acceptBid(bid());
+  if (!accepted.ok) return assert.fail();
+  await engine.authorise(accepted.value.id);
+  await engine.settleTrade(accepted.value.id);
+
+  const isSettlement = (a: { event: string }) => a.event === 'market.settlement.committed';
+  assert.equal(state.txAudits.filter(isSettlement).length, 2, 'exactly two, one per party');
+  assert.deepEqual(
+    state.audits.filter(isSettlement),
+    [],
+    'no settlement entry may be written outside commitSettlement',
+  );
 });
 
 test('the trade clears at the offer price, never above it', async () => {
@@ -652,4 +726,103 @@ test('an offer refused by an earlier guard never touches inventory', async () =>
   assert.equal(result.refusal.code, 'ecosystem_halted', 'the halt is checked before anything about the trade');
   assert.equal(state.inventory!.committed, 0);
   assert.equal(state.listingsRecorded.length, 0);
+});
+
+// ============================================ the engine persists what it creates
+//
+// These are about ORDER, which is the half a database cannot check. The
+// store-backed half — that the row is really there and really equal — lives in
+// `market-persistence.test.ts`.
+
+test('a posted offer is written, and the row written is the offer returned', async () => {
+  const { state, engine } = makeFake();
+
+  const result = await engine.postOffer(offerArgs({ quantity: 40 }));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  assert.deepEqual(
+    state.offers.get(result.value.id),
+    result.value,
+    'an offer the caller holds but the market cannot find is an orphaned reservation',
+  );
+});
+
+test('the reservation lands before the offer it accounts for, never after', async () => {
+  const { state, engine } = makeFake();
+
+  const result = await engine.postOffer(offerArgs({ quantity: 40 }));
+  assert.equal(result.ok, true);
+
+  assert.deepEqual(
+    state.writes,
+    ['reserveInventory', 'saveOffer'],
+    'an offer visible before its units are reserved is takeable with nothing behind it',
+  );
+});
+
+test('an offer write that fails gives the reservation back', async () => {
+  const { state, engine } = makeFake({ saveOfferThrows: true });
+
+  await assert.rejects(() => engine.postOffer(offerArgs({ quantity: 40 })), /offer write failed/);
+
+  assert.equal(
+    state.inventory!.committed,
+    0,
+    'capacity held against an offer that was never written is capacity nothing accounts for',
+  );
+  assert.deepEqual(state.offers.size, 0, 'and no offer row was left behind either');
+});
+
+test('a REFUSED offer persists nothing — no row, no reservation, no listing', async () => {
+  // Insufficient inventory: 200 on hand, 180 already committed by three prior
+  // offers, so the fourth cannot be reserved. The refusal arrives AFTER the
+  // accounting check and at the reservation itself, which is the latest point
+  // `postOffer` can still say no — and therefore the point where a stray
+  // write is most likely to have already happened.
+  const { state, engine } = makeFake();
+  for (const _ of [0, 1, 2]) assert.equal((await engine.postOffer(offerArgs({ quantity: 60 }))).ok, true);
+
+  const before = { committed: state.inventory!.committed, offers: state.offers.size, listings: state.listingsRecorded.length };
+
+  const fourth = await engine.postOffer(offerArgs({ quantity: 60 }));
+  assert.equal(fourth.ok, false);
+  if (fourth.ok) return;
+  assert.equal(fourth.refusal.code, 'inventory_insufficient');
+
+  assert.equal(state.offers.size, before.offers, 'a refused offer is not an offer');
+  assert.equal(state.inventory!.committed, before.committed, 'and it reserved nothing');
+  assert.equal(state.listingsRecorded.length, before.listings, 'and it is not a listing');
+});
+
+test('an accepted bid is written, and written before the trade that names it', async () => {
+  const { state, engine } = makeFake();
+
+  const accepted = await engine.acceptBid(bid());
+  assert.equal(accepted.ok, true);
+  if (!accepted.ok) return;
+
+  assert.deepEqual(state.bids.get(accepted.value.bidId), bid(), 'the trade names a bid that exists');
+  assert.deepEqual(
+    state.writes,
+    ['saveBid', 'saveTrade'],
+    'a trade readable before its bid is an unreconstructable chain for the width of that window',
+  );
+});
+
+test('a bid write that fails releases the reservation and creates no trade', async () => {
+  const { state, engine } = makeFake({ saveBidThrows: true });
+
+  await assert.rejects(() => engine.acceptBid(bid()), /bid write failed/);
+
+  assert.equal(state.released, 40, 'the reservation was returned');
+  assert.equal(state.offer.quantityAvailable, 200, 'the offer is whole again');
+  assert.equal(state.trades.size, 0, 'and no trade references a bid that was never stored');
+});
+
+test('a bid refused before the compare-and-swap is never stored', async () => {
+  const { state, engine } = makeFake();
+  const result = await engine.acceptBid(bid({ quantity: 500 }));
+  assert.equal(result.ok, false);
+  assert.equal(state.bids.size, 0, 'storing refused proposals would make every bid row a claim of nothing');
 });

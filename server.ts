@@ -50,6 +50,10 @@ import { serveSandbox } from './server/sandbox';
 import { adminConfigFromEnv, createAdminRouter } from './server/admin';
 import { createEcosystemRoutes, ecosystemConfigFromEnv } from './server/ecosystem';
 import { createExternalRouter, EXTERNAL_ROUTES } from './server/external/router';
+import { mcpHandler, MCP_ROUTE } from './server/mcp/server';
+import { createCommandCentrePort } from './server/mcp/port';
+import { participantId } from './server/market/types';
+import { fromDecimalString } from './server/constitution/money';
 import { runAsSystem, runWithTenant } from './server/store/tenant-context';
 import { bootConstitution, type BootedConstitution } from './server/constitution';
 import {
@@ -1683,6 +1687,77 @@ if (ADMIN.token) {
   app.get('/api/v1/audit', external.authenticate(['audit:read']), external.auditTrail);
 
   console.log(`[external] /api/v1 mounted — ${EXTERNAL_ROUTES.length} routes, all read-only.`);
+
+  // ------------------------------------------------------------------------
+  // The agent command centre — POST /api/v1/mcp
+  // ------------------------------------------------------------------------
+  // Behind the SAME key middleware as every REST route above, deliberately: an
+  // MCP caller is the same caller with a different client, and giving it its
+  // own auth path would be giving it its own set of mistakes. The halt, the
+  // quorum check, the rate limit and the audit trail all apply unchanged.
+  //
+  // `inventory:read` is the floor to reach the endpoint at all. Per-tool scope
+  // is checked again inside `handleToolCall` against each capability's own
+  // declared scope, so a key that can list cannot thereby draft.
+  app.post(
+    MCP_ROUTE.path,
+    external.authenticate(['inventory:read']),
+    mcpHandler((req) => {
+      const key = req.externalKey!;
+      return createCommandCentrePort({
+        store,
+        tenantId: asTenantId(key.tenantId),
+        // A tenant IS a company here, so the tenant is the participant. If
+        // participants ever become finer than tenants — several trading desks
+        // under one account — this single line is where that assumption lives
+        // and is the thing to change. It is written out rather than inlined so
+        // it cannot be mistaken for an accident.
+        participant: participantId(key.tenantId),
+        // The key is the agent. A mandate empowers a named agent, so the
+        // handle that authenticated is the identity the mandate is checked
+        // against — not a label chosen in the request body.
+        agent: { id: key.keyId, name: key.label },
+        constitution: {
+          sanctions: constitution.engine.sanctions,
+          inspectorate: constitution.engine.inspectorate,
+        },
+        /**
+         * FAIL-CLOSED, AND THE REASON IS WORTH READING.
+         *
+         * `checkMandate` verifies a mandate's Ed25519 signature against the
+         * granting principal's public key. Apex does not yet persist principal
+         * public keys anywhere — there is no table, no registration path, and
+         * no rotation story. So there is no key to hand it.
+         *
+         * Returning `null` means every mandate check refuses with
+         * `signature_invalid`. That is the CORRECT answer: an unverifiable
+         * mandate is exactly what a forged one looks like, and a market that
+         * treats "cannot check" as "fine" has no mandate system at all, only
+         * the appearance of one.
+         *
+         * The alternative — skipping the check while the key store is missing
+         * — would make every proposal read as acceptable and would be
+         * discovered the first time somebody forged one. This refuses loudly
+         * instead, and `proposeTrade` reports the refusal to the agent with
+         * the escalation attached.
+         *
+         * Lifting this needs a decision, not a patch: who may register a
+         * principal key, under whose signature, and how it is rotated and
+         * revoked. That belongs to the Inspectorate, not to this file.
+         */
+        limitsFor: async () => ({
+          principalPublicKey: null,
+          maxOrderNotional: fromDecimalString('0.00'),
+        }),
+      });
+    }),
+  );
+
+  console.log(
+    `[mcp] ${MCP_ROUTE.path} mounted — ${MCP_ROUTE.description} ` +
+      'Mandate verification is FAIL-CLOSED: no principal public-key store exists yet, ' +
+      'so every mandate check refuses. Proposals still draft and still bind nothing.',
+  );
 }
 
 /**

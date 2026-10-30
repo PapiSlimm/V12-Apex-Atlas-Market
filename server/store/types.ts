@@ -18,11 +18,14 @@ import type { Tenant, TenantId, TenantPlan } from './tenancy';
 import type { AiUsage, Invite, RedeemResult, UsageDelta } from './beta';
 import type { ExternalKeyRecord, Scope } from '../external/keys';
 import type { InventoryPosition } from '../market/inventory';
-import type { Leg, ParticipantId } from '../market/types';
+import type { Bid, Leg, Offer, ParticipantId, SettlementRecord, Trade } from '../market/types';
+import type { ChainHeads, Posting } from '../market/provenance';
+import type { Mandate } from '../market/mandate';
+import type { WaitlistEntry } from '../marketing/waitlist';
 
 export * from './tenancy';
 export * from './beta';
-export type { ExternalKeyRecord, Scope, InventoryPosition };
+export type { ExternalKeyRecord, Scope, InventoryPosition, WaitlistEntry };
 
 /**
  * A refund or an escrow release, committed as one atomic fact.
@@ -262,6 +265,12 @@ export interface Store {
    * often they have offered a SKU, which is what makes "selling the same thing
    * more than once" answerable at the moment of posting; corrections are refunds
    * and escrow releases, which must land atomically or not at all.
+   *
+   * Offers, bids, trades, postings and mandates are the trade lifecycle itself
+   * — what `MarketEngine` reads and writes through its `MarketPort`. Note what
+   * these are NOT: the legacy top-level `trades` collection is the asset-desk
+   * ledger, with floating-point prices and no relation to a market `Trade`.
+   * Two things called a trade, deliberately kept apart.
    */
   market: {
     inventory: {
@@ -289,6 +298,109 @@ export interface Store {
       ): Promise<'committed' | 'already_committed'>;
       forTrade(tenantId: TenantId, tradeId: string): Promise<CorrectionRecord[]>;
     };
+
+    /**
+     * The order book.
+     *
+     * `reserveQuantity` is the only way units leave an offer, and it is a
+     * compare-and-swap rather than a setter for the reason `engine.ts` opens
+     * with: two buyers accepting the same offer in the same millisecond must
+     * not both fill.
+     */
+    offers: {
+      get(tenantId: TenantId, id: string): Promise<Offer | null>;
+      /** Insert or replace an offer wholesale. Not the quantity path — see `reserveQuantity`. */
+      put(tenantId: TenantId, offer: Offer): Promise<void>;
+      listFor(tenantId: TenantId, seller: ParticipantId, limit?: number): Promise<Offer[]>;
+      /** Everything still takeable, optionally narrowed to one SKU. */
+      listOpen(tenantId: TenantId, sku?: string, limit?: number): Promise<Offer[]>;
+      /**
+       * Compare-and-swap. ONE conditional UPDATE:
+       *
+       *   SET quantity_available = quantity_available - :quantity
+       *   WHERE id = :id AND quantity_available = :expected
+       *
+       * Returns rows changed — 1 won the race, 0 means another buyer moved
+       * first and this caller must re-read. Not a boolean: a boolean invites
+       * the SELECT-then-UPDATE that this signature exists to make unwritable.
+       */
+      reserveQuantity(
+        tenantId: TenantId,
+        offerId: string,
+        expected: number,
+        quantity: number,
+      ): Promise<number>;
+      /** Give unsold units back. Unconditional — a release can never oversell. */
+      releaseQuantity(tenantId: TenantId, offerId: string, quantity: number): Promise<number>;
+      /** Compare-and-swap on status, so a withdrawal cannot race a fill. */
+      setStatus(
+        tenantId: TenantId,
+        offerId: string,
+        expected: Offer['status'],
+        next: Offer['status'],
+      ): Promise<number>;
+    };
+
+    bids: {
+      get(tenantId: TenantId, id: string): Promise<Bid | null>;
+      put(tenantId: TenantId, bid: Bid): Promise<void>;
+      forOffer(tenantId: TenantId, offerId: string, limit?: number): Promise<Bid[]>;
+      forBuyer(tenantId: TenantId, buyer: ParticipantId, limit?: number): Promise<Bid[]>;
+    };
+
+    trades: {
+      get(tenantId: TenantId, id: string): Promise<Trade | null>;
+      put(tenantId: TenantId, trade: Trade): Promise<void>;
+      forParticipant(tenantId: TenantId, participant: ParticipantId, limit?: number): Promise<Trade[]>;
+      /**
+       * Compare-and-swap on status. Returns rows changed: 1 claimed the
+       * settlement, 0 means somebody else already did. A trade settles exactly
+       * once, and this row count is what makes that true under concurrency.
+       */
+      markSettled(
+        tenantId: TenantId,
+        id: string,
+        expected: Trade['status'],
+        at: number,
+      ): Promise<number>;
+      /**
+       * Both parties' legs and both parties' audit entries, in ONE transaction.
+       *
+       * The legs are written as linked postings — `makePostings` is handed the
+       * per-participant chain heads READ INSIDE the transaction, because a head
+       * read outside it is a head that can be stale by the time it is chained
+       * onto. Either everything here lands or nothing does: a settlement with
+       * half its postings is a ledger that does not balance, and an audit entry
+       * for a settlement that rolled back is a record of something that never
+       * happened.
+       */
+      commitSettlement(
+        tenantId: TenantId,
+        record: SettlementRecord,
+        trade: Trade,
+        makePostings: (heads: ChainHeads) => Posting[],
+        entries: NewAuditEntry[],
+      ): Promise<void>;
+    };
+
+    /** Append-only. A correction is a new reversing posting, never an edit. */
+    postings: {
+      append(tenantId: TenantId, postings: Posting[]): Promise<void>;
+      forTrade(tenantId: TenantId, tradeId: string): Promise<Posting[]>;
+      forParticipant(tenantId: TenantId, participant: ParticipantId, limit?: number): Promise<Posting[]>;
+      /** This participant's latest posting digest, or GENESIS if they have never posted. */
+      headFor(tenantId: TenantId, participant: ParticipantId): Promise<string>;
+    };
+
+    mandates: {
+      get(tenantId: TenantId, id: string): Promise<Mandate | null>;
+      put(tenantId: TenantId, mandate: Mandate): Promise<void>;
+      /** The newest unrevoked, unexpired-by-storage mandate for this agent, if any. */
+      forAgent(tenantId: TenantId, participant: ParticipantId, agentId: string): Promise<Mandate | null>;
+      listFor(tenantId: TenantId, participant: ParticipantId): Promise<Mandate[]>;
+      /** Immediate and one-way. Returns rows changed; 0 means it was already revoked. */
+      revoke(tenantId: TenantId, id: string, at: number): Promise<number>;
+    };
   };
 
   /**
@@ -301,6 +413,38 @@ export interface Store {
     get(keyId: string): Promise<ExternalKeyRecord | null>;
     listFor(tenantId: TenantId): Promise<ExternalKeyRecord[]>;
     revoke(keyId: string, at: number): Promise<number>;
+  };
+
+  /**
+   * Marketing leads, and the ONLY section here that takes no `TenantId`
+   * because the rows belong to no tenant at all.
+   *
+   * `invites` and `externalKeys` are also unscoped, but for weaker reasons: an
+   * invite precedes the tenant it will create, and a key's lookup IS what
+   * establishes the tenant. A waitlist signup is different in kind — it is an
+   * unauthenticated stranger on a public page, and there is no tenancy in the
+   * picture at any point, now or later. A `tenantId` parameter here would have
+   * to be invented by the caller, and an invented scope is worse than none:
+   * it suggests an isolation boundary that does not exist. The table has no
+   * tenant_id column and is absent from RLS_TABLES for the same reason.
+   *
+   * `created` is for server-side attribution counting ONLY. The route must not
+   * put it in the response body: a reply that differs for a repeat turns this
+   * endpoint into a way to ask "did this person sign up?" of anybody's
+   * address. See the header of `server/marketing/waitlist.ts`.
+   */
+  waitlist: {
+    /**
+     * Insert, or do nothing if `emailHash` is already present. Returns whether
+     * a row was actually written.
+     *
+     * Idempotent in ONE statement against the UNIQUE index — not a select
+     * followed by an insert. Two concurrent submissions of the same address
+     * would both pass a prior read and both claim to have created the row,
+     * which inflates the signup count and, worse, makes `created` a value the
+     * timing of a request can change.
+     */
+    add(entry: WaitlistEntry): Promise<{ created: boolean }>;
   };
 
   /** First-run population and legacy import. Not used during normal operation. */
