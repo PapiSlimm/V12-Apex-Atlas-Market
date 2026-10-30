@@ -21,11 +21,13 @@ import type { InventoryPosition } from '../market/inventory';
 import type { Bid, Leg, Offer, ParticipantId, SettlementRecord, Trade } from '../market/types';
 import type { ChainHeads, Posting } from '../market/provenance';
 import type { Mandate } from '../market/mandate';
+import type { PrincipalKey, RotationStatement } from '../market/principal-keys';
+import type { Minor } from '../constitution/money';
 import type { WaitlistEntry } from '../marketing/waitlist';
 
 export * from './tenancy';
 export * from './beta';
-export type { ExternalKeyRecord, Scope, InventoryPosition, WaitlistEntry };
+export type { ExternalKeyRecord, Scope, InventoryPosition, WaitlistEntry, PrincipalKey };
 
 /**
  * A refund or an escrow release, committed as one atomic fact.
@@ -46,6 +48,31 @@ export interface CorrectionRecord {
   decidedBy: string;
   createdAt: number;
 }
+
+/**
+ * A participant's own ceilings — the authority a mandate delegates a slice of.
+ *
+ * Money is `Minor` here and an exact integer column underneath, like every
+ * other monetary value in the system. There is no default: a participant with
+ * no row has no limits on record, and the read path must treat that as a
+ * refusal rather than as permission.
+ */
+export interface ParticipantLimitRecord {
+  participant: ParticipantId;
+  maxOrderNotional: Minor;
+  maxDailyNotional: Minor;
+  marginFloorBasisPoints: number;
+  updatedAt: number;
+}
+
+/** Why a rotation was refused, as the store reports it. */
+export type RotationOutcome =
+  | { ok: true; outgoingKeyId: string }
+  | { ok: false; reason: string; detail: string; escalation: string };
+
+export type RegistrationOutcome =
+  | { ok: true }
+  | { ok: false; reason: string; detail: string; escalation: string };
 
 export type UserRole = 'Executive' | 'Arbitrage Trader' | 'LoRABlender Engineer' | 'System Admin';
 
@@ -400,6 +427,86 @@ export interface Store {
       listFor(tenantId: TenantId, participant: ParticipantId): Promise<Mandate[]>;
       /** Immediate and one-way. Returns rows changed; 0 means it was already revoked. */
       revoke(tenantId: TenantId, id: string, at: number): Promise<number>;
+    };
+
+    /**
+     * The principal public keys a mandate's signature is checked against.
+     *
+     * The invariant this collection exists to hold is AT MOST ONE ACTIVE KEY
+     * PER PARTICIPANT, and it is held by a partial unique index rather than by
+     * these methods. Everything here is written on the assumption that the
+     * database is the one saying no.
+     */
+    principalKeys: {
+      /**
+       * The key that may verify a mandate right now, or null.
+       *
+       * Only `active` rows are returned. A `rotated` or `revoked` key must not
+       * verify anything, even though its signatures are still mathematically
+       * valid — that is the entire content of revocation.
+       */
+      activeKeyFor(tenantId: TenantId, participant: ParticipantId): Promise<PrincipalKey | null>;
+      get(tenantId: TenantId, keyId: string): Promise<PrincipalKey | null>;
+      /** Every key this participant has ever had, newest first. History, not state. */
+      listFor(tenantId: TenantId, participant: ParticipantId): Promise<PrincipalKey[]>;
+
+      /**
+       * Trust-on-first-registration, under an authenticated admin.
+       *
+       * The audit entry is NOT optional and lands in the same transaction: a
+       * first key is the one write in this collection that no cryptography
+       * backs, so the compensating control is that it is impossible to perform
+       * it quietly. Refuses when an active key already exists — rotation is
+       * the path, not re-registration.
+       */
+      register(
+        tenantId: TenantId,
+        key: PrincipalKey,
+        entry: NewAuditEntry,
+      ): Promise<RegistrationOutcome>;
+
+      /**
+       * Replace a participant's active key with one the OUTGOING key
+       * counter-signed.
+       *
+       * The counter-signature is verified HERE, inside the transaction,
+       * against the active row as it is at write time — not by the caller
+       * beforehand. A caller-side check is a check somebody can forget, and
+       * an outgoing key read before the transaction is one that can have been
+       * rotated or revoked by the time the write lands.
+       *
+       * Old row → `rotated` with `rotated_to` set, new row → `active`, audit
+       * entry appended, all in ONE transaction. A rotation that wrote half of
+       * that would leave a participant with either two active keys or none.
+       */
+      rotate(
+        tenantId: TenantId,
+        args: {
+          participant: ParticipantId;
+          incoming: PrincipalKey;
+          statement: RotationStatement;
+          counterSignature: string;
+        },
+        entry: NewAuditEntry,
+      ): Promise<RotationOutcome>;
+
+      /**
+       * Immediate and one-way. Returns rows changed; 0 means it was already
+       * revoked. There is no un-revoke and no path back to `active`.
+       */
+      revoke(
+        tenantId: TenantId,
+        keyId: string,
+        at: number,
+        reason: string,
+        entry?: NewAuditEntry,
+      ): Promise<number>;
+    };
+
+    /** A participant's own ceilings. No row means no limits on record. */
+    participantLimits: {
+      get(tenantId: TenantId, participant: ParticipantId): Promise<ParticipantLimitRecord | null>;
+      put(tenantId: TenantId, limits: ParticipantLimitRecord): Promise<void>;
     };
   };
 

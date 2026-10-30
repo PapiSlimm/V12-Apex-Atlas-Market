@@ -51,9 +51,8 @@ import { adminConfigFromEnv, createAdminRouter } from './server/admin';
 import { createEcosystemRoutes, ecosystemConfigFromEnv } from './server/ecosystem';
 import { createExternalRouter, EXTERNAL_ROUTES } from './server/external/router';
 import { mcpHandler, MCP_ROUTE } from './server/mcp/server';
-import { createCommandCentrePort } from './server/mcp/port';
+import { createCommandCentrePort, limitsFromStore } from './server/mcp/port';
 import { participantId } from './server/market/types';
-import { fromDecimalString } from './server/constitution/money';
 import { runAsSystem, runWithTenant } from './server/store/tenant-context';
 import { bootConstitution, type BootedConstitution } from './server/constitution';
 import {
@@ -1722,41 +1721,51 @@ if (ADMIN.token) {
           inspectorate: constitution.engine.inspectorate,
         },
         /**
-         * FAIL-CLOSED, AND THE REASON IS WORTH READING.
+         * STILL FAIL-CLOSED — BUT NOW THERE IS SOMETHING TO FAIL CLOSED
+         * AGAINST.
          *
          * `checkMandate` verifies a mandate's Ed25519 signature against the
-         * granting principal's public key. Apex does not yet persist principal
-         * public keys anywhere — there is no table, no registration path, and
-         * no rotation story. So there is no key to hand it.
+         * granting principal's public key. Until `market_principal_keys`
+         * existed there was no key to hand it, so this passed `null` and every
+         * mandate refused. It now reads the participant's ACTIVE registered
+         * key and their recorded ceiling.
          *
-         * Returning `null` means every mandate check refuses with
-         * `signature_invalid`. That is the CORRECT answer: an unverifiable
-         * mandate is exactly what a forged one looks like, and a market that
-         * treats "cannot check" as "fine" has no mandate system at all, only
-         * the appearance of one.
+         * What has NOT changed is the direction of failure, and that is the
+         * part worth guarding:
          *
-         * The alternative — skipping the check while the key store is missing
-         * — would make every proposal read as acceptable and would be
-         * discovered the first time somebody forged one. This refuses loudly
-         * instead, and `proposeTrade` reports the refusal to the agent with
-         * the escalation attached.
+         *   - No key registered → still null, still `signature_invalid`.
+         *     Absence of a key must never become absence of a check.
+         *   - A rotated or revoked key → also null. Its signatures still
+         *     verify mathematically; refusing them anyway is what revocation
+         *     means.
+         *   - No limits row → zero, so the mandate refuses. A default ceiling
+         *     here would be this file deciding how much a company may commit.
          *
-         * Lifting this needs a decision, not a patch: who may register a
-         * principal key, under whose signature, and how it is rotated and
-         * revoked. That belongs to the Inspectorate, not to this file.
+         * The resolution itself is `limitsFromStore` in `server/mcp/port.ts`,
+         * not inline here, so the behaviour the tests exercise is the
+         * behaviour that ships.
+         *
+         * WHAT IS STILL THE INSPECTORATE'S TO DECIDE. Registration is
+         * trust-on-first-registration under an authenticated admin — the first
+         * key has no predecessor to counter-sign it, and no amount of code
+         * changes that. Rotation requires the outgoing key's counter-signature
+         * over a canonical statement, so continuity of control is proved
+         * rather than assumed. No HTTP surface is mounted for either: the
+         * store methods exist and demand a named admin and an audit entry, and
+         * which endpoint, under which authentication, may call them is a
+         * policy decision this file should not make unilaterally.
          */
-        limitsFor: async () => ({
-          principalPublicKey: null,
-          maxOrderNotional: fromDecimalString('0.00'),
-        }),
+        limitsFor: limitsFromStore(store, asTenantId(key.tenantId)),
       });
     }),
   );
 
   console.log(
     `[mcp] ${MCP_ROUTE.path} mounted — ${MCP_ROUTE.description} ` +
-      'Mandate verification is FAIL-CLOSED: no principal public-key store exists yet, ' +
-      'so every mandate check refuses. Proposals still draft and still bind nothing.',
+      'Mandate verification reads market_principal_keys (one active key per participant, ' +
+      'enforced by a partial unique index) and market_participant_limits. Still FAIL-CLOSED: ' +
+      'an unregistered, rotated or revoked key verifies nothing, and a participant with no ' +
+      'recorded limits has a ceiling of zero. Proposals still draft and still bind nothing.',
   );
 }
 

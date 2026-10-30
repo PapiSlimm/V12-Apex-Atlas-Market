@@ -38,7 +38,14 @@ import type { MarketAsset, AssetClass } from '../hermes';
 import type { Fill, Order } from '../assets/types';
 import { emptyUsage, type AiUsage, type Invite, type RedeemResult, type UsageDelta } from './beta';
 import { GENESIS_HASH, hashEntry, verifyChain } from './chain';
-import type { CorrectionRecord, ExternalKeyRecord, Scope } from './types';
+import type {
+  CorrectionRecord,
+  ExternalKeyRecord,
+  ParticipantLimitRecord,
+  RegistrationOutcome,
+  RotationOutcome,
+  Scope,
+} from './types';
 import type { WaitlistEntry } from '../marketing/waitlist';
 import type { InventoryPosition, SkuKind } from '../market/inventory';
 import type {
@@ -52,6 +59,13 @@ import type {
 } from '../market/types';
 import { GENESIS, type ChainHeads, type Posting, type PostingKind } from '../market/provenance';
 import type { Mandate } from '../market/mandate';
+import {
+  checkRegistration,
+  checkRotation,
+  type PrincipalKey,
+  type PrincipalKeyStatus,
+  type RotationStatement,
+} from '../market/principal-keys';
 import { MoneyError, assertNotFloat, type Minor } from '../constitution/money';
 import type { Rationale } from '../constitution/types';
 import { migrateToTenancy, type MigrationReport } from './migrate';
@@ -1085,6 +1099,16 @@ export abstract class SqlStore implements Store {
      trade_id, offer_id, bid_id, settlement_digest, authorisation_serial,
      rationale_digest, counterparty, previous_digest, digest`;
 
+  private static readonly PRINCIPAL_KEY_COLUMNS =
+    `key_id, participant, public_key, status, registered_at, registered_by,
+     rotated_to, revoked_at, revocation_reason`;
+
+  private static readonly PARTICIPANT_LIMIT_COLUMNS =
+    `participant,
+     CAST(max_order_notional AS TEXT) AS max_order_notional,
+     CAST(max_daily_notional AS TEXT) AS max_daily_notional,
+     margin_floor_basis_points, updated_at`;
+
   private static readonly MANDATE_COLUMNS =
     `id, participant, agent_id, granted_by_id, granted_by_name,
      CAST(max_per_trade AS TEXT) AS max_per_trade,
@@ -1180,6 +1204,60 @@ export abstract class SqlStore implements Store {
     revokedAt: r.revoked_at === null || r.revoked_at === undefined ? null : num(r.revoked_at),
     signature: String(r.signature),
   });
+
+  private toPrincipalKey = (r: Row): PrincipalKey => ({
+    keyId: String(r.key_id),
+    participant: String(r.participant) as ParticipantId,
+    publicKey: String(r.public_key),
+    status: String(r.status) as PrincipalKeyStatus,
+    registeredAt: num(r.registered_at),
+    registeredBy: String(r.registered_by),
+    rotatedTo: r.rotated_to === null || r.rotated_to === undefined ? null : String(r.rotated_to),
+    revokedAt: r.revoked_at === null || r.revoked_at === undefined ? null : num(r.revoked_at),
+    revocationReason:
+      r.revocation_reason === null || r.revocation_reason === undefined ? null : String(r.revocation_reason),
+  });
+
+  private toParticipantLimits = (r: Row): ParticipantLimitRecord => ({
+    participant: String(r.participant) as ParticipantId,
+    maxOrderNotional: toMinor(r.max_order_notional, 'market_participant_limits.max_order_notional'),
+    maxDailyNotional: toMinor(r.max_daily_notional, 'market_participant_limits.max_daily_notional'),
+    marginFloorBasisPoints: num(r.margin_floor_basis_points),
+    updatedAt: num(r.updated_at),
+  });
+
+  /**
+   * Insert a principal key row WITHOUT taking a transaction.
+   *
+   * Private for the same reason `insertPostingsLocked` is: both callers are
+   * already inside `transaction()`, and a key write that happens outside one
+   * is a write that can land without the audit entry that explains it.
+   */
+  private async insertPrincipalKeyLocked(tenantId: TenantId, key: PrincipalKey): Promise<void> {
+    await this.exec(
+      `INSERT INTO market_principal_keys
+         (tenant_id, key_id, participant, public_key, status,
+          registered_at, registered_by, rotated_to, revoked_at, revocation_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        tenantId, key.keyId, key.participant, key.publicKey, key.status,
+        key.registeredAt, key.registeredBy, key.rotatedTo, key.revokedAt, key.revocationReason,
+      ],
+    );
+  }
+
+  /** The active key row, read with whatever lock the surrounding scope holds. */
+  private async activePrincipalKey(
+    tenantId: TenantId,
+    participant: ParticipantId,
+  ): Promise<PrincipalKey | null> {
+    const row = await this.one(
+      `SELECT ${SqlStore.PRINCIPAL_KEY_COLUMNS} FROM market_principal_keys
+        WHERE tenant_id = ? AND participant = ? AND status = 'active'`,
+      [tenantId, participant],
+    );
+    return row ? this.toPrincipalKey(row) : null;
+  }
 
   /** A participant's latest posting digest, or GENESIS if they have never posted. */
   private async postingHead(tenantId: TenantId, participant: ParticipantId): Promise<string> {
@@ -1776,6 +1854,213 @@ export abstract class SqlStore implements Store {
           'UPDATE market_mandates SET revoked_at = ? WHERE tenant_id = ? AND id = ? AND revoked_at IS NULL',
           [at, tenantId, id],
         ),
+    },
+
+    // ---------------------------------------------------- principal keys
+    /*
+     * WHAT THE DATABASE ENFORCES AND WHAT THIS CODE ENFORCES
+     * -----------------------------------------------------
+     * The one invariant that must never break — AT MOST ONE ACTIVE KEY PER
+     * PARTICIPANT — is held by `idx_market_principal_keys_one_active`, a
+     * partial unique index. Nothing below is load-bearing for it. The SELECTs
+     * here exist to turn the constraint violation into a refusal a caller can
+     * read, not to prevent it: two registrations racing both pass their
+     * SELECT, and the index is what makes exactly one of them land.
+     */
+    principalKeys: {
+      activeKeyFor: async (tenantId: TenantId, participant: ParticipantId): Promise<PrincipalKey | null> =>
+        this.activePrincipalKey(tenantId, participant),
+
+      get: async (tenantId: TenantId, keyId: string): Promise<PrincipalKey | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.PRINCIPAL_KEY_COLUMNS} FROM market_principal_keys
+            WHERE tenant_id = ? AND key_id = ?`,
+          [tenantId, keyId],
+        );
+        return row ? this.toPrincipalKey(row) : null;
+      },
+
+      listFor: async (tenantId: TenantId, participant: ParticipantId): Promise<PrincipalKey[]> =>
+        (
+          await this.query(
+            `SELECT ${SqlStore.PRINCIPAL_KEY_COLUMNS} FROM market_principal_keys
+              WHERE tenant_id = ? AND participant = ?
+              ORDER BY registered_at DESC, key_id DESC`,
+            [tenantId, participant],
+          )
+        ).map(this.toPrincipalKey),
+
+      /**
+       * The first key, and the only write here that no signature backs.
+       *
+       * Trust-on-first-registration is unavoidable — there is no predecessor
+       * to counter-sign — so the controls are procedural: an admin-authenticated
+       * caller, a named human in the row, and an audit entry committed in the
+       * SAME transaction as the key. A registration whose audit entry rolled
+       * back is a principal nobody can account for.
+       */
+      register: async (
+        tenantId: TenantId,
+        key: PrincipalKey,
+        entry: NewAuditEntry,
+      ): Promise<RegistrationOutcome> =>
+        this.transaction(async () => {
+          const existing = await this.activePrincipalKey(tenantId, key.participant);
+          const decision = checkRegistration({
+            participant: key.participant,
+            publicKey: key.publicKey,
+            registeredBy: key.registeredBy,
+            existingActive: existing,
+          });
+          if (!decision.permitted) {
+            return { ok: false as const, reason: decision.reason, detail: decision.detail, escalation: decision.escalation };
+          }
+          if (key.status !== 'active') {
+            // A "registration" that writes a non-active row is not a
+            // registration. Refused rather than coerced: silently fixing the
+            // caller's argument hides whichever bug produced it.
+            return {
+              ok: false as const,
+              reason: 'not_active',
+              detail: `A registration writes an active key; this one is ${key.status}.`,
+              escalation: 'Register the key as active, or use rotate/revoke for the state you meant.',
+            };
+          }
+
+          await this.insertPrincipalKeyLocked(tenantId, key);
+          await this.appendAuditLocked(tenantId, entry);
+          return { ok: true as const };
+        }),
+
+      /**
+       * Rotation — the operation that proves continuity of control.
+       *
+       * EVERY CHECK HAPPENS INSIDE THE TRANSACTION, against the row as it is
+       * at write time. Verifying the counter-signature in the caller would
+       * leave two gaps: a caller that forgets, and a key that was revoked in
+       * the window between the caller's read and this write. Here the key the
+       * signature is checked against and the key the UPDATE retires are the
+       * same row.
+       *
+       * The UPDATE comes before the INSERT deliberately. Its `status =
+       * 'active'` predicate is a compare-and-swap: if a concurrent rotation
+       * already retired this key, the row count is 0 and we stop before
+       * writing a second active row. Were the INSERT first, the partial unique
+       * index would reject it — correct, but as an exception rather than as a
+       * refusal anybody can read.
+       */
+      rotate: async (
+        tenantId: TenantId,
+        args: {
+          participant: ParticipantId;
+          incoming: PrincipalKey;
+          statement: RotationStatement;
+          counterSignature: string;
+        },
+        entry: NewAuditEntry,
+      ): Promise<RotationOutcome> =>
+        this.transaction(async () => {
+          const active = await this.activePrincipalKey(tenantId, args.participant);
+          const decision = checkRotation({
+            participant: args.participant,
+            active,
+            incomingPublicKey: args.incoming.publicKey,
+            statement: args.statement,
+            counterSignature: args.counterSignature,
+          });
+          if (!decision.permitted) {
+            return { ok: false as const, reason: decision.reason, detail: decision.detail, escalation: decision.escalation };
+          }
+          // `checkRotation` refuses a null active key, so this is narrowing
+          // for the compiler rather than a second check.
+          if (!active) {
+            return {
+              ok: false as const,
+              reason: 'no_active_key',
+              detail: 'No active key to rotate.',
+              escalation: 'Register a first key.',
+            };
+          }
+
+          const retired = await this.execCount(
+            `UPDATE market_principal_keys SET status = 'rotated', rotated_to = ?
+              WHERE tenant_id = ? AND key_id = ? AND status = 'active'`,
+            [args.incoming.keyId, tenantId, active.keyId],
+          );
+          if (retired !== 1) {
+            return {
+              ok: false as const,
+              reason: 'lost_race',
+              detail: `The outgoing key ${active.keyId} was no longer active when the rotation went to write.`,
+              escalation: 'Re-read the participant\'s active key and counter-sign a fresh statement.',
+            };
+          }
+
+          await this.insertPrincipalKeyLocked(tenantId, { ...args.incoming, status: 'active', rotatedTo: null, revokedAt: null, revocationReason: null });
+          await this.appendAuditLocked(tenantId, entry);
+          return { ok: true as const, outgoingKeyId: active.keyId };
+        }),
+
+      /**
+       * Immediate, one-way, idempotent.
+       *
+       * `status <> 'revoked'` rather than `status = 'active'`: a key that was
+       * rotated out can still be revoked, and should be — "that old key leaked"
+       * is a thing that happens, and the row should say so. There is no
+       * predicate anywhere in this file that moves a row back to `active`.
+       */
+      revoke: async (
+        tenantId: TenantId,
+        keyId: string,
+        at: number,
+        reason: string,
+        entry?: NewAuditEntry,
+      ): Promise<number> =>
+        this.transaction(async () => {
+          const changed = await this.execCount(
+            `UPDATE market_principal_keys
+                SET status = 'revoked', revoked_at = ?, revocation_reason = ?
+              WHERE tenant_id = ? AND key_id = ? AND status <> 'revoked'`,
+            [at, reason, tenantId, keyId],
+          );
+          // Only when something actually changed: an audit entry for a
+          // no-op revocation is a log that reports an event twice.
+          if (changed > 0 && entry) await this.appendAuditLocked(tenantId, entry);
+          return changed;
+        }),
+    },
+
+    // ------------------------------------------------ participant limits
+    participantLimits: {
+      get: async (tenantId: TenantId, participant: ParticipantId): Promise<ParticipantLimitRecord | null> => {
+        const row = await this.one(
+          `SELECT ${SqlStore.PARTICIPANT_LIMIT_COLUMNS} FROM market_participant_limits
+            WHERE tenant_id = ? AND participant = ?`,
+          [tenantId, participant],
+        );
+        return row ? this.toParticipantLimits(row) : null;
+      },
+
+      put: async (tenantId: TenantId, limits: ParticipantLimitRecord): Promise<void> => {
+        await this.exec(
+          `INSERT INTO market_participant_limits
+             (tenant_id, participant, max_order_notional, max_daily_notional,
+              margin_floor_basis_points, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (tenant_id, participant) DO UPDATE SET
+             max_order_notional = excluded.max_order_notional,
+             max_daily_notional = excluded.max_daily_notional,
+             margin_floor_basis_points = excluded.margin_floor_basis_points,
+             updated_at = excluded.updated_at`,
+          [
+            tenantId, limits.participant,
+            minorParam(limits.maxOrderNotional, `limits ${limits.participant}.maxOrderNotional`),
+            minorParam(limits.maxDailyNotional, `limits ${limits.participant}.maxDailyNotional`),
+            SqlStore.requireCount(limits.marginFloorBasisPoints, `limits ${limits.participant}.marginFloorBasisPoints`),
+            limits.updatedAt,
+          ],
+        );
+      },
     },
   };
 

@@ -47,6 +47,8 @@ export const MARKET_TABLES = [
   'market_trades',
   'market_postings',
   'market_mandates',
+  'market_principal_keys',
+  'market_participant_limits',
   'market_corrections',
   'external_keys',
   'waitlist',
@@ -240,6 +242,83 @@ export function marketDdl(dialect: Dialect): string[] {
        CHECK (max_per_trade >= 0 AND max_per_day >= 0)
      )`,
 
+    /*
+     * THE KEYS A MANDATE'S SIGNATURE IS CHECKED AGAINST.
+     *
+     * `checkMandate` verifies Ed25519 against "the granting principal's public
+     * key". Nothing persisted one, so the MCP mount passed null and every
+     * mandate refused. This table is that gap closed.
+     *
+     * AT MOST ONE ACTIVE KEY PER (tenant_id, participant), AND THE DATABASE
+     * SAYS SO
+     * ------------------------------------------------------------------
+     * Two active keys mean two things can sign as the same principal and
+     * nobody can say which one IS the principal. A code-only check loses that
+     * race: two registrations in the same millisecond both read "no active
+     * key" and both insert. The partial unique index below is what makes the
+     * second one fail instead.
+     *
+     * It is the same statement in both dialects — Postgres has had partial
+     * indexes forever and SQLite since 3.8.0 — so this is one of the few
+     * places where "the equivalent on SQLite" is literally the same SQL. It is
+     * written once, here, rather than twice.
+     *
+     * `rotated` and `revoked` rows stay. They are deliberately NOT deleted:
+     * "which key was the principal's on the day that mandate was granted" is
+     * an audit question, and a table that drops superseded rows cannot answer
+     * it. The partial index is what lets the history accumulate without ever
+     * admitting a second live key.
+     *
+     * The CHECKs encode the states that cannot coexist: a revoked key has a
+     * revocation time, and an ACTIVE key has neither a successor nor a
+     * revocation. Nothing here constrains `rotated_to` on a revoked row,
+     * because a key that was rotated out and later revoked legitimately
+     * carries both.
+     */
+    `CREATE TABLE IF NOT EXISTS market_principal_keys (
+       tenant_id         ${t.text} NOT NULL,
+       key_id            ${t.text} NOT NULL,
+       participant       ${t.text} NOT NULL,
+       public_key        ${t.text} NOT NULL,
+       status            ${t.text} NOT NULL,
+       registered_at     ${t.big}  NOT NULL,
+       registered_by     ${t.text} NOT NULL,
+       rotated_to        ${t.text},
+       revoked_at        ${t.big},
+       revocation_reason ${t.text},
+       PRIMARY KEY (tenant_id, key_id),
+       CHECK (status IN ('active', 'rotated', 'revoked')),
+       CHECK (status <> 'revoked' OR revoked_at IS NOT NULL),
+       CHECK (status <> 'rotated' OR rotated_to IS NOT NULL),
+       CHECK (status <> 'active' OR (rotated_to IS NULL AND revoked_at IS NULL))
+     )`,
+
+    /*
+     * A participant's OWN ceilings — the authority a mandate is a delegation
+     * of.
+     *
+     * Without this, `maxOrderNotional` has no honest source and the MCP mount
+     * has to invent one. Inventing it upwards makes every mandate pass;
+     * inventing it downwards makes every mandate fail with
+     * `exceeds_principal_limits` and the key work unobservable. So the number
+     * is stored, per participant, as an exact integer in minor units like
+     * every other monetary column in this file.
+     *
+     * No defaults. A participant with no row has no limits ON RECORD, which is
+     * not the same as having generous ones, and the read path treats it as a
+     * refusal rather than a permission.
+     */
+    `CREATE TABLE IF NOT EXISTS market_participant_limits (
+       tenant_id                 ${t.text} NOT NULL,
+       participant               ${t.text} NOT NULL,
+       max_order_notional        ${t.big}  NOT NULL,
+       max_daily_notional        ${t.big}  NOT NULL,
+       margin_floor_basis_points ${t.int}  NOT NULL,
+       updated_at                ${t.big}  NOT NULL,
+       PRIMARY KEY (tenant_id, participant),
+       CHECK (max_order_notional >= 0 AND max_daily_notional >= 0 AND margin_floor_basis_points >= 0)
+     )`,
+
     `CREATE TABLE IF NOT EXISTS market_corrections (
        tenant_id  ${t.text} NOT NULL,
        id         ${t.text} NOT NULL,
@@ -308,6 +387,24 @@ export function marketDdl(dialect: Dialect): string[] {
     `CREATE INDEX IF NOT EXISTS idx_market_postings_trade ON market_postings (tenant_id, trade_id, seq)`,
     `CREATE INDEX IF NOT EXISTS idx_market_postings_participant ON market_postings (tenant_id, participant, seq)`,
     `CREATE INDEX IF NOT EXISTS idx_market_mandates_agent ON market_mandates (tenant_id, participant, agent_id)`,
+    /*
+     * THE CONSTRAINT THIS WHOLE FEATURE RESTS ON.
+     *
+     * One active key per participant, enforced by the database rather than by
+     * a SELECT the application performs first. The WHERE clause is what makes
+     * it a PARTIAL index: any number of `rotated` and `revoked` rows may pile
+     * up as history, and the moment a second row claims `active` for a
+     * participant the write fails.
+     *
+     * Identical SQL on both backends, deliberately. If this ever has to differ
+     * per dialect it belongs in `types()` above, not in two copies of the
+     * index.
+     */
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_market_principal_keys_one_active
+       ON market_principal_keys (tenant_id, participant) WHERE status = 'active'`,
+    // The history read: every key a participant has ever had, newest first.
+    `CREATE INDEX IF NOT EXISTS idx_market_principal_keys_participant
+       ON market_principal_keys (tenant_id, participant, registered_at)`,
     `CREATE INDEX IF NOT EXISTS idx_waitlist_created ON waitlist (created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_external_keys_tenant ON external_keys (tenant_id)`,
   ];
@@ -375,6 +472,18 @@ export const RLS_TABLES = [
   'market_trades',
   'market_postings',
   'market_mandates',
+  /*
+   * market_principal_keys carries the public half of a principal's identity.
+   * Nothing in it is secret — that is what "public key" means — and it is
+   * covered anyway, for two reasons. Reading another tenant's key history
+   * tells you who their principals are and when their keys changed, which is
+   * intelligence they did not publish. And the WITH CHECK half matters more
+   * than the USING half here: without a policy, a write that got past the
+   * application could stamp a key row with somebody else's tenant_id, which
+   * is how an attacker becomes a principal in a tenancy they do not hold.
+   */
+  'market_principal_keys',
+  'market_participant_limits',
   /*
    * waitlist is DELIBERATELY ABSENT, and for a different reason than
    * external_keys: its rows belong to no tenant at all. A waitlist signup

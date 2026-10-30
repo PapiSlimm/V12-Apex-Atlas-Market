@@ -65,6 +65,7 @@ import {
 } from '../market/inventory';
 import { reconcile, GENESIS } from '../market/provenance';
 import { checkMandate, describeMandate } from '../market/mandate';
+import { keyForVerification } from '../market/principal-keys';
 import { checkPrice } from '../market/guards';
 import { grossFor } from '../market/settlement';
 
@@ -101,6 +102,47 @@ export interface CommandCentreDeps {
     maxOrderNotional: Minor;
   }>;
   now?: () => number;
+}
+
+/**
+ * The real `limitsFor`: the participant's registered key and their own
+ * ceiling, both read from the store.
+ *
+ * FAIL-CLOSED IN BOTH DIRECTIONS, AND IT IS THE WHOLE VALUE OF THIS FUNCTION.
+ *
+ *   No registered key → `principalPublicKey` stays null, and `checkMandate`
+ *   refuses with `signature_invalid`. Absence of a key is not absence of a
+ *   check. The tempting "no key configured, so skip verification" is the exact
+ *   shape of the bug that makes a mandate system decorative.
+ *
+ *   A rotated or revoked key → also null, because `activeKeyFor` returns only
+ *   `active` rows. A revoked key's signatures are still mathematically valid;
+ *   refusing them anyway is what revocation MEANS.
+ *
+ *   No limits row → ZERO, not a default ceiling. Zero makes every mandate
+ *   refuse (`exceeds_principal_limits`, or `exceeds_per_trade` for a
+ *   zero-limit mandate), which is the correct answer for a participant whose
+ *   authority nobody has recorded. A default here would be this file deciding
+ *   how much a company may spend, which is not this file's decision to make.
+ *
+ * Lives here rather than inline at the mount so the behaviour under test is
+ * the behaviour that ships. A copy in `server.ts` would be a copy nothing
+ * exercises.
+ */
+export function limitsFromStore(store: Store, tenantId: TenantId) {
+  return async (participant: ParticipantId): Promise<{
+    principalPublicKey: string | null;
+    maxOrderNotional: Minor;
+  }> => {
+    const [key, limits] = await Promise.all([
+      store.market.principalKeys.activeKeyFor(tenantId, participant),
+      store.market.participantLimits.get(tenantId, participant),
+    ]);
+    return {
+      principalPublicKey: keyForVerification(key),
+      maxOrderNotional: limits ? limits.maxOrderNotional : ZERO,
+    };
+  };
 }
 
 /** A refusal shaped for a model: what, why, and what a person does instead. */
