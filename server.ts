@@ -52,6 +52,7 @@ import { createEcosystemRoutes, ecosystemConfigFromEnv } from './server/ecosyste
 import { createExternalRouter, EXTERNAL_ROUTES } from './server/external/router';
 import { runAsSystem, runWithTenant } from './server/store/tenant-context';
 import { bootConstitution, type BootedConstitution } from './server/constitution';
+import { createRmpmIntake } from './v12-rmpm-intake';
 import {
   ExecutionService,
   plan as planExecution,
@@ -236,6 +237,27 @@ app.use(
     crossOriginEmbedderPolicy: false,
   }),
 );
+
+// R.M.P.M's intake. It verifies an HMAC over the RAW body, so it must see the
+// bytes before express.json() reshapes them, and before csrfProtection, which
+// peers are not browsers and cannot satisfy. Below this line the signature can
+// never verify, and the failure reads as a wrong secret rather than wrong wiring.
+//
+// Mounted at /api ahead of every existing route, which is safe by construction:
+// the intake attaches express.raw() PER ROUTE rather than with router.use(), so
+// anything that is not one of its five operations falls straight through with
+// its body unread, down to the /api 404 at the bottom of this file.
+app.use('/api', createRmpmIntake({
+  serviceId: 'apexatlas',
+  // The default is "any sender holding a shared secret", wider than this needs.
+  allowedSenders: ['rmpm'],
+  // R.M.P.M sends a v2 signature with a v1 beside it so unmigrated peers keep
+  // working. The adoption ratchet cannot refuse a downgrade on a peer's FIRST
+  // call, because nothing is on file yet; naming R.M.P.M here closes that from
+  // the first request. If a correct-looking signature ever answers 401, this is
+  // the first line to relax.
+  requireV2: ['rmpm'],
+}));
 
 app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
