@@ -251,7 +251,8 @@ app.use(
 app.use('/api', createRmpmIntake({
   serviceId: 'apexatlas',
   // The default is "any sender holding a shared secret", wider than this needs.
-  allowedSenders: ['rmpm'],
+  // BST Agent of V12 (sender id v12-trading) sends its agents' daily product requests here with a key of its own.
+  allowedSenders: ['rmpm', 'v12-trading'],
   // R.M.P.M sends a v2 signature with a v1 beside it so unmigrated peers keep
   // working. The adoption ratchet cannot refuse a downgrade on a peer's FIRST
   // call, because nothing is on file yet; naming R.M.P.M here closes that from
