@@ -4,7 +4,7 @@
  *   V12_LINK_<PEER>_URL    where the peer runs
  *   V12_LINK_<PEER>_KEY    the key shared with that one peer
  *
- * PEER is HUB (V12 Multimedia), V12_OS, SONICSTREAM or ORION_PRIME. The names are deliberately not V12_<APP>_WEBHOOK_SECRET: the vendored intakes
+ * PEER is HUB (V12 Multimedia), V12_OS, SONICSTREAM, SONICWAVE or ORION_PRIME. The names are deliberately not V12_<APP>_WEBHOOK_SECRET: the vendored intakes
  * accept any key of that shape as an INBOUND credential, so a key kept only for sending would also open this app.
  *
  * Outbound messages carry event types and counts, never a name or an email. The one inbound route is V12 OS asking
@@ -62,7 +62,7 @@ function signed(peer: string, path: string, envelope: (type: string, data: Data)
   };
 }
 const event = (_type: string, data: Data): Data => ({ createdAt: new Date().toISOString(), data });
-/** Orion Prime's feed intake wants the versioned envelope. */
+/** The feed intake that SonicWave and Orion Prime run wants the versioned envelope. */
 const feed = (_type: string, payload: Data): Data => ({ version: '1.0', occurredAt: new Date().toISOString(), payload });
 
 /** V12 OS signs over a key-sorted body (its backend/src/core/transit.js). */
@@ -118,6 +118,7 @@ const LINKS: [string, (type: string, data: Data, env: Env) => Promise<SendResult
   ['V12 Multimedia', signed('HUB', '/api/ecosystem/webhook', event)],
   ['V12 OS', toV12OS],
   ['SonicStream', signed('SONICSTREAM', '/api/ecosystem/webhook', event)],
+  ['SonicWave', signed('SONICWAVE', '/api/ecosystem/feed/events', feed)],
   ['Orion Prime', signed('ORION_PRIME', '/api/ecosystem/feed/events', feed)],
 ];
 
