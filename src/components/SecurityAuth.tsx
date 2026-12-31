@@ -75,7 +75,7 @@ export const SecurityAuth: React.FC<SecurityAuthProps> = ({ user, sessionChecked
           <div>
             <h2 className="text-base font-bold text-zinc-100">Session &amp; access control</h2>
             <p className="text-xs text-zinc-400 font-sans">
-              Cookie-backed sessions, role-based authorisation, and the inactivity policy.
+              Cookie-backed sessions, role-based authorization, and the inactivity policy.
             </p>
           </div>
         </div>
