@@ -169,7 +169,7 @@ export default function App() {
     addToast({
       type: 'success',
       title: 'Signed in',
-      description: `Role permissions initialised: ${authUser.role}.`,
+      description: `Role permissions initialized: ${authUser.role}.`,
     });
   };
 

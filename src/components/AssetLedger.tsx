@@ -418,13 +418,13 @@ export const AssetLedger: React.FC<Props> = ({ user, onOpenAuth, addToast }) => 
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-500">Unrealised</div>
+                    <div className="text-[10px] text-zinc-500">Unrealized</div>
                     <div className={row.unrealisedPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                       {row.position.quantity === 0 ? '—' : signedUsd(row.unrealisedPnl)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-500">Realised</div>
+                    <div className="text-[10px] text-zinc-500">Realized</div>
                     <div className={row.position.realisedPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                       {signedUsd(row.position.realisedPnl)}
                     </div>

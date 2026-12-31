@@ -200,7 +200,7 @@ export const RevenueBoardroom: React.FC<RevenueBoardroomProps> = ({ user, onOpen
             <div className="text-lg font-bold text-zinc-300">{usd(portfolio.costBasis)}</div>
           </div>
           <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-800">
-            <div className="text-[10px] text-zinc-500 uppercase">Unrealised, net of fees</div>
+            <div className="text-[10px] text-zinc-500 uppercase">Unrealized, net of fees</div>
             <div
               className={`text-lg font-bold ${portfolio.unrealised >= 0 ? 'text-emerald-400' : 'text-red-400'}`}
             >
@@ -209,7 +209,7 @@ export const RevenueBoardroom: React.FC<RevenueBoardroomProps> = ({ user, onOpen
             </div>
           </div>
           <div className="bg-zinc-950 p-3 rounded-lg border border-zinc-800">
-            <div className="text-[10px] text-zinc-500 uppercase">Realised this account</div>
+            <div className="text-[10px] text-zinc-500 uppercase">Realized this account</div>
             <div className="text-lg font-bold text-cyan-400">
               {portfolio.realised >= 0 ? '+' : ''}
               {usd(portfolio.realised)}

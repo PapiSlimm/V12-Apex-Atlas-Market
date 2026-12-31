@@ -188,7 +188,7 @@ export const SupplyNetwork: React.FC = () => {
             hint={`cost basis ${usd(v.totalCostBasis)}`}
           />
           <StatTile
-            label="Unrealised, both fee legs"
+            label="Unrealized, both fee legs"
             value={signedUsd(v.unrealisedNetYield)}
             role={v.unrealisedNetYield >= 0 ? 'good' : 'critical'}
             hint="if every holding sold now"
@@ -260,7 +260,7 @@ export const SupplyNetwork: React.FC = () => {
                 </div>
                 <div className="text-[10px] mb-2" style={{ color: 'var(--ink-muted)' }}>
                   {hub.energyCostPerMwh !== null && <>energy {usd(hub.energyCostPerMwh)}/MWh · </>}
-                  {hub.labourMultiplier !== null && <>labour ×{hub.labourMultiplier} · </>}
+                  {hub.labourMultiplier !== null && <>labor ×{hub.labourMultiplier} · </>}
                   {hub.regionalRiskIndex !== null && <>risk {hub.regionalRiskIndex}</>}
                 </div>
 
