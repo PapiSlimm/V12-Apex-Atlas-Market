@@ -9,21 +9,18 @@ import {
   Activity,
   Shield,
   Key,
-  Zap,
   Lock,
   RefreshCw,
   Sparkles,
-  WifiOff,
   CornerDownLeft,
   X,
-  ShieldAlert,
   ScrollText,
   Gauge,
 } from 'lucide-react';
 
 export interface CommandItem {
   id: string;
-  category: 'Navigation' | 'Security & Governance' | 'Synchronizer & Alerts' | 'Operations';
+  category: 'Navigation' | 'Security & Governance' | 'Operations';
   label: string;
   detail: string;
   icon: React.ElementType;
@@ -37,9 +34,6 @@ interface CommandPaletteProps {
   setActiveTab: (tab: ActiveTab) => void;
   onOpenAuth: () => void;
   onLogout: () => void;
-  onSimulateLatencySpike: () => void;
-  onSimulateConnectionDrop: () => void;
-  onTriggerAutoLogoutTest: () => void;
   onReindexMemory: () => void;
   onEvaluateHermes: () => void;
 }
@@ -50,9 +44,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   setActiveTab,
   onOpenAuth,
   onLogout,
-  onSimulateLatencySpike,
-  onSimulateConnectionDrop,
-  onTriggerAutoLogoutTest,
   onReindexMemory,
   onEvaluateHermes,
 }) => {
@@ -134,7 +125,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     {
       id: 'nav-sync',
       category: 'Navigation',
-      label: '45ms Synchronizer',
+      label: 'Service health',
       detail: 'Real-time Telemetry & Replication Loop',
       icon: Activity,
       shortcut: 'Tab 5',
@@ -182,17 +173,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     },
     {
-      id: 'sec-autologout-test',
-      category: 'Security & Governance',
-      label: 'Trigger Inactivity Auto-Logout Test',
-      detail: 'Simulate 15-minute compliance security session termination',
-      icon: ShieldAlert,
-      action: () => {
-        onTriggerAutoLogoutTest();
-        onClose();
-      },
-    },
-    {
       id: 'sec-logout',
       category: 'Security & Governance',
       label: 'Sign Out Current Session',
@@ -204,37 +184,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     },
 
-    // Synchronizer & Alerts
-    {
-      id: 'sync-latency-spike',
-      category: 'Synchronizer & Alerts',
-      label: 'Simulate Sync Latency Spike',
-      detail: 'Trigger real-time 345ms delay alert & re-routing toast notification',
-      icon: Zap,
-      shortcut: 'Alert',
-      action: () => {
-        onSimulateLatencySpike();
-        onClose();
-      },
-    },
-    {
-      id: 'sync-connection-drop',
-      category: 'Synchronizer & Alerts',
-      label: 'Simulate Connection Interruption',
-      detail: 'Emit real-time network websocket reconnect alert toast',
-      icon: WifiOff,
-      action: () => {
-        onSimulateConnectionDrop();
-        onClose();
-      },
-    },
-
     // Operations
     {
       id: 'op-hermes-eval',
       category: 'Operations',
       label: 'Execute Hermes Arbitrage Evaluation',
-      detail: 'Scan video asset holdings for Δπ > $0 guaranteed strike offers',
+      detail: 'Check every position against the strike target and both fees',
       icon: Sparkles,
       action: () => {
         setActiveTab('revenue_boardroom');

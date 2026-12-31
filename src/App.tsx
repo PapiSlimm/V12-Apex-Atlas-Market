@@ -19,7 +19,6 @@ import { LaunchPage } from './components/LaunchPage';
 import { useAutoLogout } from './hooks/useAutoLogout';
 import { api } from './lib/api';
 
-const LATENCY_ALERT_THRESHOLD_MS = 200;
 
 export default function App() {
   /*
@@ -43,7 +42,7 @@ export default function App() {
   const [sessionChecked, setSessionChecked] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const [syncLatency, setSyncLatency] = useState(45);
+  const [syncLatency, setSyncLatency] = useState<number | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const toastTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -144,34 +143,26 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Latency watch. The alert path is now reachable: the server emits a
-  // realistic spike tail instead of a permanent 42–48ms band.
+  // Response time shown in the header, measured in this browser.
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
+      const started = performance.now();
       try {
-        const data = await api.get<{ latencyMs: number; targetNode: string }>('/api/sync/telemetry');
-        if (cancelled) return;
-        setSyncLatency(data.latencyMs);
-        if (data.latencyMs > LATENCY_ALERT_THRESHOLD_MS) {
-          addToast({
-            type: 'sync',
-            title: 'Synchronizer latency spike',
-            description: `Replication delay reached ${data.latencyMs}ms on ${data.targetNode}. Re-routing the substrate path.`,
-          });
-        }
+        await api.get('/api/sync/telemetry');
+        if (!cancelled) setSyncLatency(Math.round(performance.now() - started));
       } catch {
-        /* transient polling failures are not worth a toast every 15s */
+        if (!cancelled) setSyncLatency(null);
       }
     };
 
-    poll();
-    const interval = setInterval(poll, 15000);
+    void poll();
+    const interval = setInterval(() => void poll(), 15000);
     return () => {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [addToast]);
+  }, []);
 
   const handleAuthSuccess = (authUser: User) => {
     setUser(authUser);
@@ -180,46 +171,6 @@ export default function App() {
       title: 'Signed in',
       description: `Role permissions initialised: ${authUser.role}.`,
     });
-  };
-
-  const handleSimulateLatencySpike = () => {
-    const spikeValue = Math.floor(280 + Math.random() * 150);
-    setSyncLatency(spikeValue);
-    addToast({
-      type: 'warning',
-      title: 'Synchronizer latency spike (simulated)',
-      description: `Injected a ${spikeValue}ms delay on the vault replication cycle to exercise the alerting path.`,
-      duration: 5000,
-    });
-    setTimeout(() => setSyncLatency(45), 4000);
-  };
-
-  const handleSimulateConnectionDrop = () => {
-    addToast({
-      type: 'error',
-      title: 'Replication stream interrupted (simulated)',
-      description: 'Reconnection protocol initiated. Re-establishing the state handshake…',
-      duration: 6000,
-    });
-    setTimeout(() => {
-      addToast({
-        type: 'success',
-        title: 'Replication stream restored',
-        description: 'Loop returned to the nominal 45ms path.',
-      });
-    }, 3000);
-  };
-
-  const handleTriggerAutoLogoutTest = () => {
-    addToast({
-      type: 'warning',
-      title: 'Inactivity policy test',
-      description: 'Terminating the session immediately to verify the auto-logout path.',
-    });
-    setTimeout(() => {
-      void handleLogout();
-      setIsAuthOpen(true);
-    }, 1000);
   };
 
   /**
@@ -391,9 +342,6 @@ export default function App() {
         setActiveTab={setActiveTab}
         onOpenAuth={() => setIsAuthOpen(true)}
         onLogout={handleLogout}
-        onSimulateLatencySpike={handleSimulateLatencySpike}
-        onSimulateConnectionDrop={handleSimulateConnectionDrop}
-        onTriggerAutoLogoutTest={handleTriggerAutoLogoutTest}
         onReindexMemory={handleReindexMemory}
         onEvaluateHermes={handleEvaluateHermes}
       />

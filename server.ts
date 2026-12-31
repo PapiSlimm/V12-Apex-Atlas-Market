@@ -835,7 +835,9 @@ function routeQuery(query: string) {
 
 app.post('/api/mol-router', (req, res) => {
   const query = typeof req.body?.query === 'string' ? req.body.query.slice(0, 4000) : '';
+  const started = performance.now();
   const routed = routeQuery(query);
+  const elapsed = performance.now() - started;
   const [chat, personal_agent, genui, coding] = routed.weights;
 
   res.json({
@@ -843,7 +845,7 @@ app.post('/api/mol-router', (req, res) => {
     selectedSpecialist: routed.specialist,
     routingWeights: routed.weights,
     allocationTrace: { chat, personal_agent, genui, coding },
-    latencyMs: Math.floor(12 + Math.random() * 15),
+    latencyMs: Number(elapsed.toFixed(2)),
     explanation: routed.explanation,
     matchedTerms: routed.score,
     simulated: true,
@@ -1764,10 +1766,7 @@ app.get(
   '/api/sync/telemetry',
   optionalAuth,
   wrap(async (req, res) => {
-    const spike = Math.random() < 0.04;
-    const latency = spike ? Math.floor(210 + Math.random() * 180) : Math.floor(42 + Math.random() * 6);
     const tenant = publicTenant(req);
-    const h266 = await store.assets.get(tenant, 'AST-H266-001');
 
     /*
      * The chain head is REAL, and it replaces four random bytes that were being
@@ -1777,29 +1776,18 @@ app.get(
      * anything. Worse, showing a fake proof next to a shield devalues the
      * genuine guarantee this system does have: a hash-chained, verified-on-read
      * audit log. This now surfaces that chain's actual head.
-     *
-     * The latency figure below is still generated. It is labelled as such in
-     * the UI rather than dressed up.
      */
     const chain = await store.audit.verify(tenant);
     const head = (await store.audit.list(tenant, 1))[0];
 
     res.json({
       timestamp: new Date().toISOString(),
-      latencyMs: latency,
-      targetNode: '30_Logistics_Nodes/Warehouse-Midwest-Alpha.md',
-      status: latency > 200 ? 'REPLICATING' : 'SYNCED',
-      bidFloor: h266?.active_offer ?? h266?.current_price ?? 16.8,
       auditChain: {
         ok: chain.ok,
         entries: chain.entries,
         /** Head of the tenant's hash chain. A real SHA-256 over real entries. */
         head: head?.hash ?? null,
       },
-      activeThroughputFps: 24000,
-      activeHz: 192000,
-      /** The latency series is modelled; the audit chain above is not. */
-      latencySimulated: true,
     });
   }),
 );

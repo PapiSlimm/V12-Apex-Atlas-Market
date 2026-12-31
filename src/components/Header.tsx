@@ -9,7 +9,7 @@ interface HeaderProps {
   onOpenAuth: () => void;
   onLogout: () => void;
   onOpenCommandPalette: () => void;
-  syncLatency: number;
+  syncLatency: number | null;
   secondsRemaining?: number;
 }
 
@@ -71,9 +71,9 @@ export const Header: React.FC<HeaderProps> = ({
         <div className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border ${
           isHighContrast ? 'bg-black border-white text-white' : 'bg-zinc-900 border-zinc-800 text-zinc-300'
         }`}>
-          <Activity className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+          <Activity className={`w-3.5 h-3.5 ${syncLatency === null ? 'text-zinc-500' : 'text-emerald-400'}`} />
           <span className="text-zinc-400">{t('status')}:</span>
-          <span className="text-emerald-400 font-semibold">ONLINE</span>
+          <span className={`font-semibold ${syncLatency === null ? 'text-zinc-400' : 'text-emerald-400'}`}>{syncLatency === null ? 'CHECKING' : 'ONLINE'}</span>
         </div>
 
         <div className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border ${
@@ -81,7 +81,7 @@ export const Header: React.FC<HeaderProps> = ({
         }`}>
           <Zap className="w-3.5 h-3.5 text-cyan-400" />
           <span className="text-zinc-400">{t('synchronizerLatency')}:</span>
-          <span className="text-cyan-400 font-semibold">{syncLatency}ms Path</span>
+          <span className="text-cyan-400 font-semibold">{syncLatency === null ? '…' : `${syncLatency} ms`}</span>
         </div>
 
         {user && secondsRemaining !== undefined && (

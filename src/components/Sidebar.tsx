@@ -72,9 +72,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
     {
       id: 'synchronizer' as ActiveTab,
       label: t('synchronizer'),
-      sub: 'Real-time State Ticker',
+      sub: 'Response time and audit chain',
       icon: Activity,
-      badge: '45ms',
+      badge: 'Live',
     },
     {
       id: 'security_auth' as ActiveTab,
@@ -176,7 +176,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
           <span>V12 APEX ARCHITECTURE</span>
         </div>
         <p className={`text-[10px] leading-normal ${isHighContrast ? 'text-zinc-300' : 'text-zinc-500'}`}>
-          GLM-5.2 + MoL (Mixture of LoRAs) substrate with Hermes zero-loss execution rules and 45ms replication cycle.
+          Digital twin, Hermes mandate rules and a verified audit chain. Market prices are modelled.
         </p>
       </div>
     </aside>
