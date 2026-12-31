@@ -53,6 +53,7 @@ import { createExternalRouter, EXTERNAL_ROUTES } from './server/external/router'
 import { runAsSystem, runWithTenant } from './server/store/tenant-context';
 import { bootConstitution, type BootedConstitution } from './server/constitution';
 import { createRmpmIntake } from './v12-rmpm-intake';
+import { createLinkRoutes, logEcosystemCheck, notifyEcosystem } from './server/v12-links';
 import {
   ExecutionService,
   plan as planExecution,
@@ -258,6 +259,14 @@ app.use('/api', createRmpmIntake({
   // the first line to relax.
   requireV2: ['rmpm'],
 }));
+
+// V12 OS reading Apex's totals over its signed bus. Counts and state only: no rows, no tenant data, no writes.
+app.use('/api/ecosystem', createLinkRoutes(async () => ({
+  tenants: await store.tenants.count(),
+  members: await store.users.count(),
+  auditChainOk: (await store.audit.verifyAll()).ok,
+  halted: constitution.engine.sanctions.halted,
+})));
 
 app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
@@ -694,6 +703,7 @@ app.post(
       detail: redeemedInviteId ? { inviteId: redeemedInviteId } : {},
     });
 
+    notifyEcosystem('apexatlas.member.joined', { plan: tenant.plan });
     issueSession(res, user);
     res.status(201).json({ user: publicUser(user) });
   }),
@@ -1905,6 +1915,7 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[V12 Apex Atlas] listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
     if (!hasApiKey()) console.log('[V12 Apex Atlas] GEMINI_API_KEY not set — model features run in fallback mode.');
+    void logEcosystemCheck();
   });
 
   const shutdown = async (signal: string) => {
