@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AgentChatMessage, MoLRouteResult, ToastMessage, User } from '../types';
 import { UI4AReplHarness } from './UI4AReplHarness';
-import { ResourceMonitor } from './ResourceMonitor';
 import { api, ApiError } from '../lib/api';
 import { preloadCompiler } from '../lib/compileArtifact';
 import {
@@ -49,7 +48,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ addToast, user, on
     selectedSpecialist: 'chat',
     routingWeights: [0.60, 0.20, 0.10, 0.10],
     allocationTrace: { chat: 0.60, personal_agent: 0.20, genui: 0.10, coding: 0.10 },
-    latencyMs: 14,
+    latencyMs: 0,
     explanation: 'LO Routing Gate ready for incoming stream.',
   });
 
@@ -78,7 +77,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ addToast, user, on
       version: __APP_VERSION__,
       capturedAt: new Date().toISOString(),
       loRoutingSubstrate: {
-        model: 'GLM-5.2 + MoL (Mixture of LoRAs)',
+        model: 'Keyword routing profile',
         activeSpecialist: currentRoute?.selectedSpecialist || 'chat',
         routingWeights: currentRoute?.routingWeights || [],
         allocationTrace: currentRoute?.allocationTrace || {},
@@ -101,7 +100,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ addToast, user, on
         autoLogoutEnabled: true,
         inactivityTimeoutMinutes: 15,
         fiduciaryRule: 'Δπ > $0.00',
-        syncTargetLatencyMs: 45,
       },
     };
     return snapshot;
@@ -286,7 +284,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ addToast, user, on
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-zinc-400">
                 <span>Active Routing Profile: <strong className="text-emerald-400 uppercase">{currentRoute.selectedSpecialist} SPECIALIST</strong></span>
-                <span>Latency: {currentRoute.latencyMs}ms</span>
+                {currentRoute.latencyMs > 0 && <span>Routed in {currentRoute.latencyMs} ms</span>}
               </div>
               <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
                 <div className={`p-2 rounded-lg border transition-all ${currentRoute.selectedSpecialist === 'chat' ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300' : 'bg-zinc-950 border-zinc-800 text-zinc-400'}`}>
@@ -344,9 +342,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ addToast, user, on
         </div>
       </div>
 
-      {/* Real-time D3 System Resource Monitor */}
-      <ResourceMonitor />
-
       {/* Main Terminal & Conversation Stream */}
       <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-4 md:p-5 shadow-2xl flex flex-col h-[520px]">
         <div className="flex items-center justify-between pb-3 mb-3 border-b border-zinc-800">
@@ -395,7 +390,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ addToast, user, on
                 {msg.routingResult && (
                   <div className="mt-2 text-[10px] font-mono text-zinc-400 pt-2 border-t border-zinc-800/60 flex items-center justify-between">
                     <span>Route: <span className="text-emerald-400">{msg.routingResult.explanation}</span></span>
-                    <span>{msg.routingResult.latencyMs}ms</span>
+                    <span>{msg.routingResult.latencyMs} ms</span>
                   </div>
                 )}
               </div>
