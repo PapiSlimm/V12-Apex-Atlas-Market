@@ -139,6 +139,19 @@ integrator.
 
 ---
 
+## 5. Signed links to V12 peers
+
+`server/v12-links.ts` lets Apex report to V12 Multimedia, V12 OS, SonicStream and
+Orion Prime. None of it changes who governs Apex:
+
+- **Outbound** carries event types and counts, never a name or an email.
+- **Inbound** is one read-only route, `POST /api/ecosystem/v12-os/*`, on which
+  V12 OS can read totals. It writes nothing and returns no tenant's rows. A body
+  carrying a certificate is refused, as in §1.
+- **Each peer has its own key**, so one leaked key exposes one link.
+
+---
+
 ## Verification
 
 | | |
